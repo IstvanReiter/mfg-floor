@@ -1,0 +1,55 @@
+{
+  "updated_at": "2026-12-20 09:50:00",
+  "units": [
+    {
+      "rack_id": "RACK-L01-R01",
+      "rack_location": "Line 1 - Pos 1",
+      "node_id": "NODE-9002",
+      "node_location": { "u_start": 10, "u_height": 4 },
+      "node_status": "FAIL",
+      "test_step": "PCIe Link Check",
+      "temp_c": 61,
+      "error": "ERR_PCIE_GEN5_TIMEOUT"
+    },
+    {
+      "rack_id": "RACK-L01-R01",
+      "rack_location": "Line 1 - Pos 1",
+      "node_id": "1J88999999",
+      "node_location": { "u_start": 14, "u_height": 4 },
+      "node_status": "FAIL",
+      "test_step": "PCIe Link Check",
+      "temp_c": 61,
+      "error": "ERR_PCIE_GEN5_TIMEOUT"
+    },
+        {
+      "rack_id": "RACK-L01-R01",
+      "rack_location": "Line 1 - Pos 1",
+      "node_id": "NODE-9002",
+      "node_location": { "u_start": 6, "u_height": 4 },
+      "node_status": "FAIL",
+      "test_step": "PCIe Link Check",
+      "temp_c": 61,
+      "error": "ERR_PCIE_GEN5_TIMEOUT"
+    },
+    {
+      "rack_id": "RACK-L02-R01",
+      "rack_location": "Line 2 - Pos 1",
+      "node_id": "NODE-9015",
+      "node_location": { "u_start": 6, "u_height": 2 },
+      "node_status": "PASS",
+      "test_step": "Final QA",
+      "temp_c": 36,
+      "error": null
+    },
+    {
+      "rack_id": "RACK-L02-R02",
+      "rack_location": "Line 2 - Pos 2",
+      "node_id": "NODE-9022",
+      "node_location": { "u_start": 18, "u_height": 1 },
+      "node_status": "WARNING",
+      "test_step": "Thermal Ramp",
+      "temp_c": 57,
+      "error": "FAN_3_RPM_LOW"
+    }
+  ]
+}

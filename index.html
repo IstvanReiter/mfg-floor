@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>MFG Test Floor 3D - Front View & Unit Table</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #111827; font-family: 'Segoe UI', sans-serif; color: #fff; }
+        #hud {
+            position: absolute; top: 15px; left: 15px; width: 310px;
+            background: rgba(15, 23, 42, 0.92); padding: 15px;
+            border: 1px solid #334155; border-radius: 8px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.6);
+        }
+        #rack-panel {
+            position: absolute; top: 15px; right: 15px; width: 410px; max-height: 88vh;
+            background: rgba(15, 23, 42, 0.95); padding: 16px;
+            border: 1px solid #38bdf8; border-radius: 8px; display: none;
+            box-shadow: 0 4px 25px rgba(0,0,0,0.75); overflow-y: auto;
+        }
+        .controls-hint { font-size: 11px; color: #94a3b8; margin-top: 8px; line-height: 1.5; }
+        .badge { padding: 2px 7px; border-radius: 4px; font-weight: bold; font-size: 11px; color: #090d16; display: inline-block; }
+        .filter-bar { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 10px; }
+        .filter-btn {
+            padding: 4px 8px; font-size: 11px; font-weight: bold; border-radius: 4px;
+            border: 1px solid #475569; background: #1e293b; color: #cbd5e1; cursor: pointer;
+        }
+        .filter-btn.active { border-color: #38bdf8; background: #38bdf8; color: #090d16; }
+        select, button {
+            background: #1e293b; color: #f8fafc; border: 1px solid #475569;
+            border-radius: 4px; padding: 6px 8px; font-size: 12px; cursor: pointer;
+        }
+        select:hover, button:hover { border-color: #38bdf8; }
+        .nav-bar { display: flex; gap: 6px; margin-top: 10px; }
+        .btn-primary { background: #38bdf8; color: #090d16; border: none; font-weight: bold; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+        th { text-align: left; color: #94a3b8; border-bottom: 1px solid #334155; padding: 6px 4px; }
+        td { padding: 7px 4px; border-bottom: 1px solid #1e293b; }
+        tr.unit-row { cursor: pointer; transition: background 0.15s; }
+        tr.unit-row:hover, tr.unit-row.selected-row { background: rgba(56, 189, 248, 0.18); }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+               "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+               "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"   
+            }
+        }
+    </script>
+</head>
+<body>
+
+<div id="hud">
+    <h3 id="floor-title" style="margin:0 0 4px 0;">MFG Test Floor Twin</h3>
+    <div id="last-sync" style="font-size:12px; color:#38bdf8;">Syncing JSON configs...</div>
+
+    <div class="filter-bar" id="filter-bar">
+        <button class="filter-btn active" data-status="ALL">ALL</button>
+        <button class="filter-btn" data-status="FAIL" style="color:#f87171;">FAIL</button>
+        <button class="filter-btn" data-status="WARNING" style="color:#facc15;">WARN</button>
+        <button class="filter-btn" data-status="RUNNING" style="color:#60a5fa;">RUN</button>
+        <button class="filter-btn" data-status="PASS" style="color:#4ade80;">PASS</button>
+        <button class="filter-btn" data-status="IDLE" style="color:#94a3b8;">IDLE</button>
+    </div>
+
+    <div class="nav-bar">
+        <select id="jump-select" style="flex:1;">
+            <option value="">-- Jump to Corridor / Rack --</option>
+        </select>
+    </div>
+
+    <div id="rack-nav" style="display:none; margin-top:10px; padding-top:10px; border-top:1px solid #334155;">
+        <div style="font-size:12px; color:#38bdf8; margin-bottom:6px; font-weight:bold;" id="focused-rack-label">Viewing: RACK-L01-R01</div>
+        <div style="display:flex; gap:6px;">
+            <button id="prev-rack" style="flex:1;">&lt; Prev Rack</button>
+            <button id="next-rack" style="flex:1;">Next Rack &gt;</button>
+        </div>
+        <button id="exit-focus" class="btn-primary" style="width:100%; margin-top:6px;">Exit Front View (Esc)</button>
+    </div>
+
+    <div class="controls-hint">
+        <b>WASD / Arrows</b>: Walk &nbsp;|&nbsp; <b>Ctrl + Arrows</b>: Tilt/Pan<br>
+        <b>Click Rack</b>: Full 42U Front View &amp; Unit Table &nbsp;|&nbsp; <b>[ / ]</b>: Prev/Next
+    </div>
+</div>
+
+<div id="rack-panel">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div>
+            <h3 id="panel-rack-id" style="margin:0; color:#38bdf8;">RACK-L01-R01</h3>
+            <div id="panel-rack-meta" style="font-size:12px; color:#94a3b8;">Line 1 - Pos 1 • Facing RIGHT • 42U</div>
+        </div>
+        <button id="close-panel" style="padding:4px 8px;">✕</button>
+    </div>
+
+    <table>
+        <thead>
+            <tr>
+                <th>U-Loc</th>
+                <th>Node ID</th>
+                <th>Status</th>
+                <th>Stage / Temp</th>
+            </tr>
+        </thead>
+        <tbody id="unit-table-body"></tbody>
+    </table>
+    <div id="panel-fault-box" style="display:none; margin-top:10px; padding:8px; background:rgba(239,68,68,0.15); border:1px solid #ef4444; border-radius:4px; color:#fca5a5; font-size:12px; font-weight:bold;"></div>
+</div>
+<script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x111827);
+    scene.fog = new THREE.FogExp2(0x111827, 0.012);
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 250);
+    camera.position.set(1.75, 1.65, 6.0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(1.75, 1.3, 0);
+    controls.maxPolarAngle = Math.PI - 0.05;
+
+    scene.add(new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.3));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(15, 25, 15);
+    scene.add(dirLight);
+
+    const floorMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(140, 140),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85, metalness: 0.1 })
+    );
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = -0.002;
+    scene.add(floorMesh);
+    scene.add(new THREE.GridHelper(140, 140, 0x475569, 0x334155));
+
+    const RACK_WIDTH   = 0.85;
+    const RACK_HEIGHT  = 2.35;
+    const RACK_DEPTH   = 1.1;
+    const U_HEIGHT_M   = 0.045;
+    const BASE_OFFSET  = 0.10;
+    const LINE_SPACING = 3.5;
+    const RACK_SPACING = 1.05;
+
+    const rackGroups = {};
+    let orderedRacks = [];
+    let clickableNodes = [];
+    const clickableRacks = [];
+
+    let activeStatusFilter = 'ALL';
+    let isFocusedOnRack = false;
+    let currentFocusedRackId = null;
+    let selectedNodeKey = null;
+    let flyCamPos = null;
+    let flyLookAt = null;
+    let dropdownInitialized = false;
+
+    const statusHex = {
+        'PASS': '#22c55e', 'RUNNING': '#3b82f6',
+        'WARNING': '#eab308', 'FAIL': '#ef4444', 'IDLE': '#64748b'
+    };
+
+    function drawFaceplateTexture(node, isDimmed) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 512;
+        canvas.height = Math.max(64, node.u_height * 48);
+        const ctx = canvas.getContext('2d');
+
+        ctx.fillStyle = isDimmed ? '#090d16' : '#0f172a';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.strokeStyle = isDimmed ? '#1e293b' : '#475569';
+        ctx.lineWidth = 6;
+        ctx.strokeRect(3, 3, canvas.width - 6, canvas.height - 6);
+
+        const color = isDimmed ? '#334155' : (statusHex[node.node_status] || '#64748b');
+        ctx.fillStyle = color;
+        ctx.fillRect(10, 10, 26, canvas.height - 20);
+        ctx.fillRect(canvas.width - 135, 12, 120, canvas.height - 24);
+
+        ctx.fillStyle = isDimmed ? '#64748b' : '#090d16';
+        ctx.font = 'bold 22px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(node.node_status, canvas.width - 75, canvas.height / 2);
+
+        ctx.fillStyle = isDimmed ? '#475569' : '#f8fafc';
+        ctx.font = 'bold 26px monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(node.u_label, 50, canvas.height / 2);
+
+        ctx.fillStyle = isDimmed ? '#334155' : '#94a3b8';
+        ctx.font = '20px monospace';
+        ctx.fillText(node.node_id, 185, canvas.height / 2);
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        return tex;
+    }
+    function createURailStrip(totalU = 42) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 1024;
+        const ctx = canvas.getContext('2d');
+
+        ctx.fillStyle = '#020617';
+        ctx.fillRect(0, 0, 64, 1024);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 16px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        for (let u = 1; u <= totalU; u++) {
+            const y = 1024 - ((u - 0.5) / totalU) * 1024;
+            ctx.fillText(`U${String(u).padStart(2, '0')}`, 32, y);
+            ctx.strokeStyle = '#1e293b';
+            ctx.beginPath();
+            ctx.moveTo(0, 1024 - (u / totalU) * 1024);
+            ctx.lineTo(64, 1024 - (u / totalU) * 1024);
+            ctx.stroke();
+        }
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        const mesh = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.07, totalU * U_HEIGHT_M),
+            new THREE.MeshBasicMaterial({ map: tex })
+        );
+        mesh.position.set(-(RACK_WIDTH / 2) + 0.035, BASE_OFFSET + ((totalU / 2) * U_HEIGHT_M), (RACK_DEPTH / 2) + 0.005);
+        return mesh;
+    }
+
+    function createRackLabel(rack) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 320;
+        canvas.height = 80;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.fillRect(0, 0, 320, 80);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(2, 2, 316, 76);
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 26px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(rack.rack_id, 160, 32);
+
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = '18px monospace';
+        ctx.fillText(`L${rack.line}-P${rack.rack_pos} (${rack.facing.toUpperCase()})`, 160, 60);
+
+        const tex = new THREE.CanvasTexture(canvas);
+        const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex }));
+        sprite.scale.set(1.0, 0.25, 1);
+        sprite.position.set(0, RACK_HEIGHT + 0.22, 0);
+        return sprite;
+    }
+
+    function renderRackUnitTable(rackData) {
+        const panel = document.getElementById('rack-panel');
+        panel.style.display = 'block';
+        document.getElementById('panel-rack-id').innerText = rackData.rack_id;
+        document.getElementById('panel-rack-meta').innerText =
+            `Line ${rackData.line} - Pos ${rackData.rack_pos} • Facing ${rackData.facing.toUpperCase()} • ${rackData.total_u || 42}U`;
+
+        const tbody = document.getElementById('unit-table-body');
+        tbody.innerHTML = '';
+
+        const faultBox = document.getElementById('panel-fault-box');
+        faultBox.style.display = 'none';
+
+        // Sort nodes top-to-bottom (U42 down to U01) to match the 3D rack visually
+        const sortedNodes = [...rackData.nodes].sort((a, b) => b.u_start - a.u_start);
+
+        if (sortedNodes.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="4" style="color:#64748b; text-align:center; padding:12px;">No active units in this rack</td></tr>';
+            return;
+        }
+
+        sortedNodes.forEach(node => {
+            const nodeKey = `${rackData.rack_id}_${node.u_start}`;
+            const isMatch = activeStatusFilter === 'ALL' || node.node_status === activeStatusFilter;
+            const tr = document.createElement('tr');
+            tr.className = 'unit-row' + (selectedNodeKey === nodeKey ? ' selected-row' : '');
+            if (!isMatch) tr.style.opacity = '0.35';
+
+            const bg = statusHex[node.node_status] || '#64748b';
+            tr.innerHTML = `
+                <td><b>${node.u_label}</b> <span style="color:#64748b;">(${node.u_height}U)</span></td>
+                <td style="font-family:monospace;">${node.node_id}</td>
+                <td><span class="badge" style="background:${bg};">${node.node_status}</span></td>
+                <td>${node.test_step || '-'}<br><span style="color:#94a3b8;">${node.temp_c ?? '--'}°C</span></td>
+            `;
+
+            tr.addEventListener('click', () => {
+                highlightNodeMesh(rackData.rack_id, nodeKey);
+                renderRackUnitTable(rackData);
+            });
+
+            if (selectedNodeKey === nodeKey && node.error) {
+                faultBox.style.display = 'block';
+                faultBox.innerText = `FAULT (${node.u_label} / ${node.node_id}): ${node.error}`;
+            }
+
+            tbody.appendChild(tr);
+        });
+    }
+
+    function highlightNodeMesh(rackId, nodeKey) {
+        // Reset previous popped mesh
+        Object.values(rackGroups).forEach(entry => {
+            Object.values(entry.nodeMeshes).forEach(m => m.position.z = (RACK_DEPTH / 2) + 0.015);
+        });
+
+        selectedNodeKey = nodeKey;
+        const targetMesh = rackGroups[rackId]?.nodeMeshes[nodeKey];
+        if (targetMesh) {
+            targetMesh.position.z = (RACK_DEPTH / 2) + 0.07;
+        }
+    }
+
+    function buildOrUpdateRack(rackData) {
+        let entry = rackGroups[rackData.rack_id];
+
+        if (!entry) {
+            const group = new THREE.Group();
+            const frameGeo = new THREE.BoxGeometry(RACK_WIDTH, RACK_HEIGHT, RACK_DEPTH);
+            const frameMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.5 });
+            const frameMesh = new THREE.Mesh(frameGeo, frameMat);
+            frameMesh.position.y = RACK_HEIGHT / 2;
+            frameMesh.userData = { rackId: rackData.rack_id };
+            group.add(frameMesh);
+            clickableRacks.push(frameMesh);
+
+            const wireframe = new THREE.LineSegments(
+                new THREE.EdgesGeometry(frameGeo),
+                new THREE.LineBasicMaterial({ color: 0x64748b })
+            );
+            wireframe.position.y = RACK_HEIGHT / 2;
+            group.add(wireframe);
+
+            group.add(createURailStrip(rackData.total_u || 42));
+            group.add(createRackLabel(rackData));
+
+            const xPos = (rackData.line - 1) * LINE_SPACING;
+            const zPos = -(rackData.rack_pos - 1) * RACK_SPACING;
+            group.position.set(xPos, 0, zPos);
+
+            if (rackData.facing === 'right') group.rotation.y = Math.PI / 2;
+            else if (rackData.facing === 'left') group.rotation.y = -Math.PI / 2;
+
+            scene.add(group);
+            entry = { group, data: rackData, nodeMeshes: {} };
+            rackGroups[rackData.rack_id] = entry;
+        } else {
+            entry.data = rackData;
+        }
+
+        const activeKeys = new Set();
+
+        rackData.nodes.forEach(node => {
+            const nodeKey = `${rackData.rack_id}_${node.u_start}`;
+            activeKeys.add(nodeKey);
+
+            const heightM = (node.u_height * U_HEIGHT_M) - 0.004;
+            const yCenter = BASE_OFFSET + ((node.u_start - 1) * U_HEIGHT_M) + (heightM / 2);
+            const isDimmed = activeStatusFilter !== 'ALL' && node.node_status !== activeStatusFilter;
+            const signature = `${node.node_status}_${node.node_id}_${node.u_label}_${isDimmed}`;
+
+            let mesh = entry.nodeMeshes[nodeKey];
+            if (!mesh) {
+                const geo = new THREE.BoxGeometry(RACK_WIDTH - 0.14, heightM, 0.04);
+                const mat = new THREE.MeshBasicMaterial({ map: drawFaceplateTexture(node, isDimmed) });
+                mesh = new THREE.Mesh(geo, mat);
+                mesh.position.set(0.035, yCenter, (RACK_DEPTH / 2) + 0.015);
+                mesh.userData.signature = signature;
+
+                entry.group.add(mesh);
+                entry.nodeMeshes[nodeKey] = mesh;
+            } else if (mesh.userData.signature !== signature) {
+                mesh.material.map.dispose();
+                mesh.material.map = drawFaceplateTexture(node, isDimmed);
+                mesh.material.needsUpdate = true;
+                mesh.userData.signature = signature;
+            }
+
+            mesh.userData = {
+                ...mesh.userData,
+                rackId: rackData.rack_id,
+                nodeKey,
+                ...node
+            };
+        });
+
+        Object.keys(entry.nodeMeshes).forEach(key => {
+            if (!activeKeys.has(key)) {
+                const oldMesh = entry.nodeMeshes[key];
+                entry.group.remove(oldMesh);
+                oldMesh.geometry.dispose();
+                oldMesh.material.map.dispose();
+                oldMesh.material.dispose();
+                delete entry.nodeMeshes[key];
+            }
+        });
+    }
+    function populateJumpDropdown(racks) {
+        if (dropdownInitialized || racks.length === 0) return;
+        const select = document.getElementById('jump-select');
+
+        const lines = [...new Set(racks.map(r => r.line))].sort((a, b) => a - b);
+        const corrGroup = document.createElement('optgroup');
+        corrGroup.label = 'Corridors (Aisles)';
+        lines.forEach(line => {
+            const opt = document.createElement('option');
+            opt.value = `LINE:${line}`;
+            opt.textContent = `Corridor at Line ${line}`;
+            corrGroup.appendChild(opt);
+        });
+        select.appendChild(corrGroup);
+
+        const rackOptGroup = document.createElement('optgroup');
+        rackOptGroup.label = 'Direct Rack Front View';
+        racks.forEach(r => {
+            const opt = document.createElement('option');
+            opt.value = `RACK:${r.rack_id}`;
+            opt.textContent = `${r.rack_id} (L${r.line}-P${r.rack_pos})`;
+            rackOptGroup.appendChild(opt);
+        });
+        select.appendChild(rackOptGroup);
+        dropdownInitialized = true;
+    }
+
+    // Pulls camera 2.45m back and shifts lookAt slightly right to offset the side table
+    function focusOnRackById(rackId) {
+        const entry = rackGroups[rackId];
+        if (!entry) return;
+
+        const rackCenter = new THREE.Vector3();
+        entry.group.getWorldPosition(rackCenter);
+        rackCenter.y = (RACK_HEIGHT / 2) + 0.08; // Includes overhead Rack ID sign
+
+        const frontDir = new THREE.Vector3(0, 0, 1).applyQuaternion(entry.group.quaternion);
+        const rightDir = new THREE.Vector3(1, 0, 0).applyQuaternion(entry.group.quaternion);
+
+        // Shift target slightly right (+0.28m) so the rack sits cleanly to the left of the side table
+        const framedTarget = rackCenter.clone().addScaledVector(rightDir, 0.28);
+        flyCamPos = framedTarget.clone().addScaledVector(frontDir, 2.45);
+        flyLookAt = framedTarget;
+
+        isFocusedOnRack = true;
+        currentFocusedRackId = rackId;
+        controls.enabled = false;
+
+        document.getElementById('rack-nav').style.display = 'block';
+        document.getElementById('focused-rack-label').innerText = `Front View: ${rackId}`;
+        document.getElementById('jump-select').value = `RACK:${rackId}`;
+
+        renderRackUnitTable(entry.data);
+    }
+
+    function exitRackFocus() {
+        isFocusedOnRack = false;
+        currentFocusedRackId = null;
+        flyCamPos = null;
+        flyLookAt = null;
+        controls.enabled = true;
+        document.getElementById('rack-nav').style.display = 'none';
+        document.getElementById('rack-panel').style.display = 'none';
+    }
+
+    function stepRack(delta) {
+        if (!currentFocusedRackId || orderedRacks.length === 0) return;
+        const idx = orderedRacks.findIndex(r => r.rack_id === currentFocusedRackId);
+        if (idx === -1) return;
+        const nextIdx = (idx + delta + orderedRacks.length) % orderedRacks.length;
+        selectedNodeKey = null;
+        focusOnRackById(orderedRacks[nextIdx].rack_id);
+    }
+
+    document.getElementById('prev-rack').addEventListener('click', () => stepRack(-1));
+    document.getElementById('next-rack').addEventListener('click', () => stepRack(1));
+    document.getElementById('exit-focus').addEventListener('click', exitRackFocus);
+    document.getElementById('close-panel').addEventListener('click', () => {
+        document.getElementById('rack-panel').style.display = 'none';
+    });
+
+    // Status Filter Bar Logic
+    document.querySelectorAll('.filter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            activeStatusFilter = btn.dataset.status;
+
+            orderedRacks.forEach(buildOrUpdateRack);
+            if (currentFocusedRackId && rackGroups[currentFocusedRackId]) {
+                renderRackUnitTable(rackGroups[currentFocusedRackId].data);
+            }
+        });
+    });
+
+    document.getElementById('jump-select').addEventListener('change', (e) => {
+        const val = e.target.value;
+        if (!val) return;
+        if (val.startsWith('RACK:')) {
+            selectedNodeKey = null;
+            focusOnRackById(val.replace('RACK:', ''));
+        } else if (val.startsWith('LINE:')) {
+            exitRackFocus();
+            const lineNum = parseInt(val.replace('LINE:', ''), 10);
+            const xPos = ((lineNum - 1) * LINE_SPACING) + (LINE_SPACING / 2);
+            camera.position.set(xPos, 1.65, 5.0);
+            controls.target.set(xPos, 1.3, -2.0);
+        }
+    });
+
+async function syncFloorData() {
+    try {
+        // Cache-busting query (?t=...) ensures browsers always pull fresh JSON updates
+        const [layoutRes, statusRes] = await Promise.all([
+            fetch('floor_layout.json?t=' + Date.now()),
+            fetch('unit_status.json?t=' + Date.now())
+        ]);
+        const layout = await layoutRes.json();
+        const status = await statusRes.json();
+
+        // Group units by rack_id (replaces api.php logic)
+        const unitsByRack = {};
+        (status.units || []).forEach(unit => {
+            const uStart = Number(unit.node_location?.u_start || 1);
+            const uHeight = Number(unit.node_location?.u_height || 1);
+            unit.u_start = uStart;
+            unit.u_height = uHeight;
+            unit.u_label = uHeight > 1
+                ? `U${String(uStart).padStart(2, '0')}-U${String(uStart + uHeight - 1).padStart(2, '0')}`
+                : `U${String(uStart).padStart(2, '0')}`;
+            (unitsByRack[unit.rack_id] ||= []).push(unit);
+        });
+
+        const mergedRacks = (layout.racks || [])
+            .map(rack => ({ ...rack, nodes: unitsByRack[rack.rack_id] || [] }))
+            .sort((a, b) => a.line - b.line || a.rack_pos - b.rack_pos);
+
+        document.getElementById('floor-title').innerText = layout.floor_name || 'MFG Test Floor';
+        orderedRacks = mergedRacks;
+        populateJumpDropdown(orderedRacks);
+        orderedRacks.forEach(buildOrUpdateRack);
+
+        clickableNodes = [];
+        Object.values(rackGroups).forEach(entry => {
+            clickableNodes.push(...Object.values(entry.nodeMeshes));
+        });
+
+        if (currentFocusedRackId && rackGroups[currentFocusedRackId]) {
+            renderRackUnitTable(rackGroups[currentFocusedRackId].data);
+        }
+        document.getElementById('last-sync').innerText = `JSON Sync: ${status.updated_at || new Date().toLocaleTimeString()}`;
+    } catch (err) {
+        console.error('JSON Sync Error:', err);
+    }
+}
+
+    syncFloorData();
+    setInterval(syncFloorData, 5000);
+
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+
+    window.addEventListener('click', (event) => {
+        if (event.target.closest('#hud') || event.target.closest('#rack-panel')) return;
+
+        mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+        mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+        raycaster.setFromCamera(mouse, camera);
+
+        const nodeHits = raycaster.intersectObjects(clickableNodes);
+        if (nodeHits.length > 0) {
+            const d = nodeHits[0].object.userData;
+            highlightNodeMesh(d.rackId, d.nodeKey);
+            focusOnRackById(d.rackId);
+            return;
+        }
+
+        const rackHits = raycaster.intersectObjects(clickableRacks);
+        if (rackHits.length > 0) {
+            selectedNodeKey = null;
+            focusOnRackById(rackHits[0].object.userData.rackId);
+        }
+    });
+
+    const keys = {};
+    let ctrlHeld = false;
+
+    window.addEventListener('keydown', (e) => {
+        if (e.code === 'Escape' && isFocusedOnRack) { exitRackFocus(); return; }
+        if (isFocusedOnRack && e.code === 'BracketLeft')  { stepRack(-1); return; }
+        if (isFocusedOnRack && e.code === 'BracketRight') { stepRack(1); return; }
+
+        if (!e.ctrlKey && ['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) {
+            if (isFocusedOnRack) exitRackFocus();
+        }
+        keys[e.code] = true;
+        ctrlHeld = e.ctrlKey;
+        if (e.ctrlKey && e.code.startsWith('Arrow')) e.preventDefault();
+    });
+
+    window.addEventListener('keyup', (e) => {
+        keys[e.code] = false;
+        ctrlHeld = e.ctrlKey;
+    });
+
+    window.addEventListener('blur', () => {
+        Object.keys(keys).forEach(k => keys[k] = false);
+        ctrlHeld = false;
+    });
+
+    function updateMovement() {
+        const moveSpeed = 0.12;
+        const rotSpeed  = 0.03;
+
+        if (ctrlHeld) {
+            const offset = new THREE.Vector3().subVectors(controls.target, camera.position);
+            const spherical = new THREE.Spherical().setFromVector3(offset);
+
+            if (keys['ArrowLeft'])  spherical.theta += rotSpeed;
+            if (keys['ArrowRight']) spherical.theta -= rotSpeed;
+            if (keys['ArrowUp'])    spherical.phi -= rotSpeed;
+            if (keys['ArrowDown'])  spherical.phi += rotSpeed;
+
+            spherical.phi = THREE.MathUtils.clamp(spherical.phi, 0.25, Math.PI - 0.25);
+            offset.setFromSpherical(spherical);
+            controls.target.copy(camera.position).add(offset);
+        } else {
+            const forward = new THREE.Vector3();
+            camera.getWorldDirection(forward);
+            forward.y = 0;
+            forward.normalize();
+
+            const right = new THREE.Vector3().crossVectors(forward, camera.up).normalize();
+
+            if (keys['KeyW'] || keys['ArrowUp'])    { camera.position.addScaledVector(forward, moveSpeed); controls.target.addScaledVector(forward, moveSpeed); }
+            if (keys['KeyS'] || keys['ArrowDown'])  { camera.position.addScaledVector(forward, -moveSpeed); controls.target.addScaledVector(forward, -moveSpeed); }
+            if (keys['KeyA'] || keys['ArrowLeft'])  { camera.position.addScaledVector(right, -moveSpeed); controls.target.addScaledVector(right, -moveSpeed); }
+            if (keys['KeyD'] || keys['ArrowRight']) { camera.position.addScaledVector(right, moveSpeed); controls.target.addScaledVector(right, speed); }
+        }
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        if (isFocusedOnRack && flyCamPos && flyLookAt) {
+            camera.position.lerp(flyCamPos, 0.12);
+            controls.target.lerp(flyLookAt, 0.12);
+            camera.lookAt(controls.target);
+        } else {
+            updateMovement();
+            controls.update();
+        }
+
+        renderer.render(scene, camera);
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+</script>
+</body>
+</html>

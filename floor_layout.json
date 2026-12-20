@@ -1,0 +1,16 @@
+
+{
+  "floor_name": "MFG Final Test Hall A",
+  "racks": [
+    { "rack_id": "RACK-L01-R01", "line": 1, "rack_pos": 1, "facing": "right", "total_u": 42 },
+    { "rack_id": "RACK-L01-R02", "line": 1, "rack_pos": 2, "facing": "right", "total_u": 42 },
+    { "rack_id": "RACK-L01-R03", "line": 1, "rack_pos": 3, "facing": "right", "total_u": 42 },
+
+    { "rack_id": "RACK-L02-R01", "line": 2, "rack_pos": 1, "facing": "left",  "total_u": 42 },
+    { "rack_id": "RACK-L02-R02", "line": 2, "rack_pos": 2, "facing": "left",  "total_u": 42 },
+    { "rack_id": "RACK-L02-R03", "line": 2, "rack_pos": 3, "facing": "left",  "total_u": 42 },
+
+    { "rack_id": "RACK-L03-R01", "line": 3, "rack_pos": 1, "facing": "right", "total_u": 42 },
+    { "rack_id": "RACK-L04-R01", "line": 4, "rack_pos": 1, "facing": "left",  "total_u": 42 }
+  ]
+}
