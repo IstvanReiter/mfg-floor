@@ -2,11 +2,11 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>MFG Test Floor 3D - Front View & Unit Table</title>
+    <title>MFG Test Floor 3D - Search & Smart Rack Headers</title>
     <style>
         body { margin: 0; overflow: hidden; background: #111827; font-family: 'Segoe UI', sans-serif; color: #fff; }
         #hud {
-            position: absolute; top: 15px; left: 15px; width: 310px;
+            position: absolute; top: 15px; left: 15px; width: 320px;
             background: rgba(15, 23, 42, 0.92); padding: 15px;
             border: 1px solid #334155; border-radius: 8px;
             box-shadow: 0 4px 20px rgba(0,0,0,0.6);
@@ -25,13 +25,15 @@
             border: 1px solid #475569; background: #1e293b; color: #cbd5e1; cursor: pointer;
         }
         .filter-btn.active { border-color: #38bdf8; background: #38bdf8; color: #090d16; }
-        select, button {
+        select, button, input {
             background: #1e293b; color: #f8fafc; border: 1px solid #475569;
-            border-radius: 4px; padding: 6px 8px; font-size: 12px; cursor: pointer;
+            border-radius: 4px; padding: 6px 8px; font-size: 12px;
         }
-        select:hover, button:hover { border-color: #38bdf8; }
-        .nav-bar { display: flex; gap: 6px; margin-top: 10px; }
+        select, button { cursor: pointer; }
+        input:focus, select:hover, button:hover { border-color: #38bdf8; outline: none; }
+        .nav-bar { display: flex; gap: 6px; margin-top: 8px; }
         .btn-primary { background: #38bdf8; color: #090d16; border: none; font-weight: bold; }
+        #search-msg { font-size: 11px; margin-top: 4px; min-height: 14px; }
         table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
         th { text-align: left; color: #94a3b8; border-bottom: 1px solid #334155; padding: 6px 4px; }
         td { padding: 7px 4px; border-bottom: 1px solid #1e293b; }
@@ -52,6 +54,12 @@
 <div id="hud">
     <h3 id="floor-title" style="margin:0 0 4px 0;">MFG Test Floor Twin</h3>
     <div id="last-sync" style="font-size:12px; color:#38bdf8;">Syncing JSON configs...</div>
+
+    <div class="nav-bar">
+        <input type="text" id="node-search" placeholder="Search Node ID (e.g. NODE-10042)..." style="flex:1;">
+        <button id="search-btn" class="btn-primary">Find</button>
+    </div>
+    <div id="search-msg"></div>
 
     <div class="filter-bar" id="filter-bar">
         <button class="filter-btn active" data-status="ALL">ALL</button>
@@ -79,7 +87,7 @@
 
     <div class="controls-hint">
         <b>WASD / Arrows</b>: Walk &nbsp;|&nbsp; <b>Ctrl + Arrows</b>: Tilt/Pan<br>
-        <b>Click Rack</b>: Full 42U Front View &amp; Unit Table &nbsp;|&nbsp; <b>[ / ]</b>: Prev/Next
+        <b>Click Rack</b>: Full 42U Front View &amp; Table &nbsp;|&nbsp; <b>[ / ]</b>: Prev/Next
     </div>
 </div>
 
@@ -116,7 +124,7 @@
     const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 250);
     camera.position.set(1.75, 1.65, 6.0);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(window.innerWidth, window.innerHeight);
     document.body.appendChild(renderer.domElement);
@@ -131,41 +139,148 @@
     scene.add(dirLight);
 
     const floorMesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(140, 140),
+        new THREE.PlaneGeometry(160, 160),
         new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85, metalness: 0.1 })
     );
     floorMesh.rotation.x = -Math.PI / 2;
     floorMesh.position.y = -0.002;
     scene.add(floorMesh);
-    scene.add(new THREE.GridHelper(140, 140, 0x475569, 0x334155));
+    scene.add(new THREE.GridHelper(160, 160, 0x475569, 0x334155));
 
     const RACK_WIDTH   = 0.85;
-    const RACK_HEIGHT  = 2.35;
+    const RACK_HEIGHT  = 2.15;
     const RACK_DEPTH   = 1.1;
     const U_HEIGHT_M   = 0.045;
     const BASE_OFFSET  = 0.10;
     const LINE_SPACING = 3.5;
     const RACK_SPACING = 1.05;
+    const LOD_DISTANCE_SQ = 9.5 * 9.5;
 
-    const rackGroups = {};
-    let orderedRacks = [];
-    let clickableNodes = [];
-    const clickableRacks = [];
+    const sharedCabinetGeo = new THREE.BoxGeometry(RACK_WIDTH, RACK_HEIGHT, RACK_DEPTH);
+    const sharedCabinetMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.5 });
+    const sharedEdgesGeo   = new THREE.EdgesGeometry(sharedCabinetGeo);
+    const sharedEdgesMat   = new THREE.LineBasicMaterial({ color: 0x64748b });
+    const sharedBeaconGeo  = new THREE.BoxGeometry(RACK_WIDTH * 0.92, 0.055, RACK_DEPTH * 0.92);
 
-    let activeStatusFilter = 'ALL';
-    let isFocusedOnRack = false;
-    let currentFocusedRackId = null;
-    let selectedNodeKey = null;
-    let flyCamPos = null;
-    let flyLookAt = null;
-    let dropdownInitialized = false;
+    const nodeGeoCache = {};
+    function getSharedNodeGeo(uHeight) {
+        if (!nodeGeoCache[uHeight]) {
+            const h = (uHeight * U_HEIGHT_M) - 0.004;
+            nodeGeoCache[uHeight] = new THREE.BoxGeometry(RACK_WIDTH - 0.14, h, 0.04);
+        }
+        return nodeGeoCache[uHeight];
+    }
 
     const statusHex = {
         'PASS': '#22c55e', 'RUNNING': '#3b82f6',
         'WARNING': '#eab308', 'FAIL': '#ef4444', 'IDLE': '#64748b'
     };
 
-    function drawFaceplateTexture(node, isDimmed) {
+    const sharedFlatMaterials = {};
+    const dimmedFlatMaterial = new THREE.MeshBasicMaterial({ color: 0x1e293b });
+    Object.entries(statusHex).forEach(([st, hex]) => {
+        sharedFlatMaterials[st] = new THREE.MeshBasicMaterial({ color: hex });
+    });
+
+    // Compute smart overall health state & counts for a rack
+    function getRackHealthSummary(rackData) {
+        const counts = { PASS: 0, RUNNING: 0, WARNING: 0, FAIL: 0, IDLE: 0 };
+        (rackData.nodes || []).forEach(n => {
+            if (counts[n.node_status] !== undefined) counts[n.node_status]++;
+        });
+
+        let overall = 'IDLE';
+        if (counts.FAIL > 0) overall = 'FAIL';
+        else if (counts.WARNING > 0) overall = 'WARNING';
+        else if (counts.RUNNING > 0) overall = 'RUNNING';
+        else if (counts.PASS > 0) overall = 'PASS';
+
+        return { counts, overall, color: statusHex[overall] };
+    }
+
+    // Draws overhead sign with smart priority border + Pass/Run/Warn/Fail counts
+    function drawRackHeaderTexture(rackData, health) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 360;
+        canvas.height = 104;
+        const ctx = canvas.getContext('2d');
+
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.95)';
+        ctx.fillRect(0, 0, 360, 104);
+
+        // Top priority color bar
+        ctx.fillStyle = health.color;
+        ctx.fillRect(0, 0, 360, 12);
+
+        // Border matching highest severity status in this rack
+        ctx.strokeStyle = health.color;
+        ctx.lineWidth = 5;
+        ctx.strokeRect(2.5, 2.5, 355, 99);
+
+        // Rack ID & Grid Location
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 25px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${rackData.rack_id} (L${rackData.line}-P${rackData.rack_pos})`, 180, 42);
+
+        // Color-coded status count breakdown (P / R / W / F)
+        const c = health.counts;
+        const items = [
+            { label: `P:${c.PASS}`,    color: '#4ade80' },
+            { label: `R:${c.RUNNING}`, color: '#60a5fa' },
+            { label: `W:${c.WARNING}`, color: '#facc15' },
+            { label: `F:${c.FAIL}`,    color: '#f87171' }
+        ];
+
+        ctx.font = 'bold 21px monospace';
+        items.forEach((item, idx) => {
+            ctx.fillStyle = item.color;
+            ctx.fillText(item.label, 52 + idx * 85, 80);
+        });
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        return tex;
+    }
+
+    const sharedURailCache = {};
+    function getSharedURailMesh(totalU = 42) {
+        if (!sharedURailCache[totalU]) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64;
+            canvas.height = 1024;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#020617';
+            ctx.fillRect(0, 0, 64, 1024);
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = 'bold 16px monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            for (let u = 1; u <= totalU; u++) {
+                const y = 1024 - ((u - 0.5) / totalU) * 1024;
+                ctx.fillText(`U${String(u).padStart(2, '0')}`, 32, y);
+                ctx.strokeStyle = '#1e293b';
+                ctx.beginPath();
+                ctx.moveTo(0, 1024 - (u / totalU) * 1024);
+                ctx.lineTo(64, 1024 - (u / totalU) * 1024);
+                ctx.stroke();
+            }
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+            sharedURailCache[totalU] = {
+                geo: new THREE.PlaneGeometry(0.07, totalU * U_HEIGHT_M),
+                mat: new THREE.MeshBasicMaterial({ map: tex })
+            };
+        }
+        const { geo, mat } = sharedURailCache[totalU];
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(-(RACK_WIDTH / 2) + 0.035, BASE_OFFSET + ((totalU / 2) * U_HEIGHT_M), (RACK_DEPTH / 2) + 0.005);
+        return mesh;
+    }
+
+    function drawDetailedFaceplate(node, isDimmed) {
         const canvas = document.createElement('canvas');
         canvas.width = 512;
         canvas.height = Math.max(64, node.u_height * 48);
@@ -199,74 +314,34 @@
 
         const tex = new THREE.CanvasTexture(canvas);
         tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-        return tex;
+        return new THREE.MeshBasicMaterial({ map: tex });
     }
-    function createURailStrip(totalU = 42) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 64;
-        canvas.height = 1024;
-        const ctx = canvas.getContext('2d');
+    const rackGroups = {};
+    let orderedRacks = [];
+    let clickableNodes = [];
+    const clickableRacks = [];
 
-        ctx.fillStyle = '#020617';
-        ctx.fillRect(0, 0, 64, 1024);
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = 'bold 16px monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-
-        for (let u = 1; u <= totalU; u++) {
-            const y = 1024 - ((u - 0.5) / totalU) * 1024;
-            ctx.fillText(`U${String(u).padStart(2, '0')}`, 32, y);
-            ctx.strokeStyle = '#1e293b';
-            ctx.beginPath();
-            ctx.moveTo(0, 1024 - (u / totalU) * 1024);
-            ctx.lineTo(64, 1024 - (u / totalU) * 1024);
-            ctx.stroke();
-        }
-
-        const tex = new THREE.CanvasTexture(canvas);
-        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-        const mesh = new THREE.Mesh(
-            new THREE.PlaneGeometry(0.07, totalU * U_HEIGHT_M),
-            new THREE.MeshBasicMaterial({ map: tex })
-        );
-        mesh.position.set(-(RACK_WIDTH / 2) + 0.035, BASE_OFFSET + ((totalU / 2) * U_HEIGHT_M), (RACK_DEPTH / 2) + 0.005);
-        return mesh;
-    }
-
-    function createRackLabel(rack) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 320;
-        canvas.height = 80;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-        ctx.fillRect(0, 0, 320, 80);
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 4;
-        ctx.strokeRect(2, 2, 316, 76);
-
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 26px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(rack.rack_id, 160, 32);
-
-        ctx.fillStyle = '#38bdf8';
-        ctx.font = '18px monospace';
-        ctx.fillText(`L${rack.line}-P${rack.rack_pos} (${rack.facing.toUpperCase()})`, 160, 60);
-
-        const tex = new THREE.CanvasTexture(canvas);
-        const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex }));
-        sprite.scale.set(1.0, 0.25, 1);
-        sprite.position.set(0, RACK_HEIGHT + 0.22, 0);
-        return sprite;
-    }
+    let activeStatusFilter = 'ALL';
+    let isFocusedOnRack = false;
+    let currentFocusedRackId = null;
+    let selectedNodeKey = null;
+    let flyCamPos = null;
+    let flyLookAt = null;
+    let dropdownInitialized = false;
 
     function renderRackUnitTable(rackData) {
         const panel = document.getElementById('rack-panel');
         panel.style.display = 'block';
+        const health = getRackHealthSummary(rackData);
+        const c = health.counts;
+
         document.getElementById('panel-rack-id').innerText = rackData.rack_id;
-        document.getElementById('panel-rack-meta').innerText =
-            `Line ${rackData.line} - Pos ${rackData.rack_pos} • Facing ${rackData.facing.toUpperCase()} • ${rackData.total_u || 42}U`;
+        document.getElementById('panel-rack-meta').innerHTML =
+            `Line ${rackData.line} - Pos ${rackData.rack_pos} • Facing ${rackData.facing.toUpperCase()}<br>` +
+            `<span style="color:#4ade80;">PASS:${c.PASS}</span> • ` +
+            `<span style="color:#60a5fa;">RUN:${c.RUNNING}</span> • ` +
+            `<span style="color:#facc15;">WARN:${c.WARNING}</span> • ` +
+            `<span style="color:#f87171;">FAIL:${c.FAIL}</span>`;
 
         const tbody = document.getElementById('unit-table-body');
         tbody.innerHTML = '';
@@ -274,9 +349,7 @@
         const faultBox = document.getElementById('panel-fault-box');
         faultBox.style.display = 'none';
 
-        // Sort nodes top-to-bottom (U42 down to U01) to match the 3D rack visually
         const sortedNodes = [...rackData.nodes].sort((a, b) => b.u_start - a.u_start);
-
         if (sortedNodes.length === 0) {
             tbody.innerHTML = '<tr><td colspan="4" style="color:#64748b; text-align:center; padding:12px;">No active units in this rack</td></tr>';
             return;
@@ -306,46 +379,80 @@
                 faultBox.style.display = 'block';
                 faultBox.innerText = `FAULT (${node.u_label} / ${node.node_id}): ${node.error}`;
             }
-
             tbody.appendChild(tr);
         });
     }
 
     function highlightNodeMesh(rackId, nodeKey) {
-        // Reset previous popped mesh
         Object.values(rackGroups).forEach(entry => {
             Object.values(entry.nodeMeshes).forEach(m => m.position.z = (RACK_DEPTH / 2) + 0.015);
         });
-
         selectedNodeKey = nodeKey;
         const targetMesh = rackGroups[rackId]?.nodeMeshes[nodeKey];
-        if (targetMesh) {
-            targetMesh.position.z = (RACK_DEPTH / 2) + 0.07;
-        }
+        if (targetMesh) targetMesh.position.z = (RACK_DEPTH / 2) + 0.07;
+    }
+
+    function updateProximityLOD() {
+        Object.values(rackGroups).forEach(entry => {
+            const distSq = camera.position.distanceToSquared(entry.group.position);
+            const wantDetailed = distSq < LOD_DISTANCE_SQ || entry.data.rack_id === currentFocusedRackId;
+
+            if (entry.isDetailed === wantDetailed) return;
+            entry.isDetailed = wantDetailed;
+
+            Object.values(entry.nodeMeshes).forEach(mesh => {
+                const node = mesh.userData;
+                const isDimmed = activeStatusFilter !== 'ALL' && node.node_status !== activeStatusFilter;
+
+                if (mesh.userData.hasCustomMat) {
+                    mesh.material.map.dispose();
+                    mesh.material.dispose();
+                    mesh.userData.hasCustomMat = false;
+                }
+
+                if (wantDetailed) {
+                    mesh.material = drawDetailedFaceplate(node, isDimmed);
+                    mesh.userData.hasCustomMat = true;
+                } else {
+                    mesh.material = isDimmed ? dimmedFlatMaterial : (sharedFlatMaterials[node.node_status] || dimmedFlatMaterial);
+                }
+            });
+        });
     }
 
     function buildOrUpdateRack(rackData) {
         let entry = rackGroups[rackData.rack_id];
+        const health = getRackHealthSummary(rackData);
+        const headerSig = `${health.counts.PASS}_${health.counts.RUNNING}_${health.counts.WARNING}_${health.counts.FAIL}_${health.counts.IDLE}`;
 
         if (!entry) {
             const group = new THREE.Group();
-            const frameGeo = new THREE.BoxGeometry(RACK_WIDTH, RACK_HEIGHT, RACK_DEPTH);
-            const frameMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.5 });
-            const frameMesh = new THREE.Mesh(frameGeo, frameMat);
+            const frameMesh = new THREE.Mesh(sharedCabinetGeo, sharedCabinetMat);
             frameMesh.position.y = RACK_HEIGHT / 2;
             frameMesh.userData = { rackId: rackData.rack_id };
             group.add(frameMesh);
             clickableRacks.push(frameMesh);
 
-            const wireframe = new THREE.LineSegments(
-                new THREE.EdgesGeometry(frameGeo),
-                new THREE.LineBasicMaterial({ color: 0x64748b })
-            );
+            const wireframe = new THREE.LineSegments(sharedEdgesGeo, sharedEdgesMat);
             wireframe.position.y = RACK_HEIGHT / 2;
             group.add(wireframe);
 
-            group.add(createURailStrip(rackData.total_u || 42));
-            group.add(createRackLabel(rackData));
+            // Smart color-coded top roof beacon (visible down the entire aisle)
+            const beaconMesh = new THREE.Mesh(
+                sharedBeaconGeo,
+                sharedFlatMaterials[health.overall] || dimmedFlatMaterial
+            );
+            beaconMesh.position.y = RACK_HEIGHT + 0.03;
+            group.add(beaconMesh);
+
+            // Overhead floating rack status badge
+            const spriteMat = new THREE.SpriteMaterial({ map: drawRackHeaderTexture(rackData, health) });
+            const labelSprite = new THREE.Sprite(spriteMat);
+            labelSprite.scale.set(1.15, 0.33, 1);
+            labelSprite.position.set(0, RACK_HEIGHT + 0.28, 0);
+            group.add(labelSprite);
+
+            group.add(getSharedURailMesh(rackData.total_u || 42));
 
             const xPos = (rackData.line - 1) * LINE_SPACING;
             const zPos = -(rackData.rack_pos - 1) * RACK_SPACING;
@@ -355,13 +462,23 @@
             else if (rackData.facing === 'left') group.rotation.y = -Math.PI / 2;
 
             scene.add(group);
-            entry = { group, data: rackData, nodeMeshes: {} };
+            entry = { group, data: rackData, nodeMeshes: {}, beaconMesh, labelSprite, headerSig, isDetailed: null };
             rackGroups[rackData.rack_id] = entry;
         } else {
             entry.data = rackData;
+            // Update roof beacon & overhead badge only if counts changed
+            if (entry.headerSig !== headerSig) {
+                entry.beaconMesh.material = sharedFlatMaterials[health.overall] || dimmedFlatMaterial;
+                entry.labelSprite.material.map.dispose();
+                entry.labelSprite.material.map = drawRackHeaderTexture(rackData, health);
+                entry.labelSprite.material.needsUpdate = true;
+                entry.headerSig = headerSig;
+            }
         }
 
         const activeKeys = new Set();
+        const isNear = camera.position.distanceToSquared(entry.group.position) < LOD_DISTANCE_SQ || rackData.rack_id === currentFocusedRackId;
+        entry.isDetailed = isNear;
 
         rackData.nodes.forEach(node => {
             const nodeKey = `${rackData.rack_id}_${node.u_start}`;
@@ -370,44 +487,75 @@
             const heightM = (node.u_height * U_HEIGHT_M) - 0.004;
             const yCenter = BASE_OFFSET + ((node.u_start - 1) * U_HEIGHT_M) + (heightM / 2);
             const isDimmed = activeStatusFilter !== 'ALL' && node.node_status !== activeStatusFilter;
-            const signature = `${node.node_status}_${node.node_id}_${node.u_label}_${isDimmed}`;
+            const signature = `${node.node_status}_${node.node_id}_${node.u_label}_${isDimmed}_${isNear}`;
 
             let mesh = entry.nodeMeshes[nodeKey];
             if (!mesh) {
-                const geo = new THREE.BoxGeometry(RACK_WIDTH - 0.14, heightM, 0.04);
-                const mat = new THREE.MeshBasicMaterial({ map: drawFaceplateTexture(node, isDimmed) });
-                mesh = new THREE.Mesh(geo, mat);
+                const mat = isNear
+                    ? drawDetailedFaceplate(node, isDimmed)
+                    : (isDimmed ? dimmedFlatMaterial : (sharedFlatMaterials[node.node_status] || dimmedFlatMaterial));
+                mesh = new THREE.Mesh(getSharedNodeGeo(node.u_height), mat);
                 mesh.position.set(0.035, yCenter, (RACK_DEPTH / 2) + 0.015);
+                mesh.userData.hasCustomMat = isNear;
                 mesh.userData.signature = signature;
 
                 entry.group.add(mesh);
                 entry.nodeMeshes[nodeKey] = mesh;
             } else if (mesh.userData.signature !== signature) {
-                mesh.material.map.dispose();
-                mesh.material.map = drawFaceplateTexture(node, isDimmed);
-                mesh.material.needsUpdate = true;
+                if (mesh.userData.hasCustomMat) {
+                    mesh.material.map.dispose();
+                    mesh.material.dispose();
+                }
+                mesh.material = isNear
+                    ? drawDetailedFaceplate(node, isDimmed)
+                    : (isDimmed ? dimmedFlatMaterial : (sharedFlatMaterials[node.node_status] || dimmedFlatMaterial));
+                mesh.userData.hasCustomMat = isNear;
                 mesh.userData.signature = signature;
             }
 
-            mesh.userData = {
-                ...mesh.userData,
-                rackId: rackData.rack_id,
-                nodeKey,
-                ...node
-            };
+            mesh.userData = { ...mesh.userData, rackId: rackData.rack_id, nodeKey, ...node };
         });
 
         Object.keys(entry.nodeMeshes).forEach(key => {
             if (!activeKeys.has(key)) {
                 const oldMesh = entry.nodeMeshes[key];
                 entry.group.remove(oldMesh);
-                oldMesh.geometry.dispose();
-                oldMesh.material.map.dispose();
-                oldMesh.material.dispose();
+                if (oldMesh.userData.hasCustomMat) {
+                    oldMesh.material.map.dispose();
+                    oldMesh.material.dispose();
+                }
                 delete entry.nodeMeshes[key];
             }
         });
     }
+    // Search any Node ID (exact or partial match) and jump straight to its rack & U-slot
+    function searchAndJumpToNode() {
+        const query = document.getElementById('node-search').value.trim().toUpperCase();
+        const msgEl = document.getElementById('search-msg');
+        if (!query) { msgEl.innerText = ''; return; }
+
+        for (const rack of orderedRacks) {
+            const match = (rack.nodes || []).find(n => n.node_id.toUpperCase().includes(query));
+            if (match) {
+                const nodeKey = `${rack.rack_id}_${match.u_start}`;
+                highlightNodeMesh(rack.rack_id, nodeKey);
+                focusOnRackById(rack.rack_id);
+                msgEl.style.color = '#4ade80';
+                msgEl.innerText = `Found ${match.node_id} at ${rack.rack_id} (${match.u_label})`;
+                return;
+            }
+        }
+
+        msgEl.style.color = '#f87171';
+        msgEl.innerText = `No active node matching "${query}"`;
+    }
+
+    document.getElementById('search-btn').addEventListener('click', searchAndJumpToNode);
+    document.getElementById('node-search').addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') searchAndJumpToNode();
+    });
+
     function populateJumpDropdown(racks) {
         if (dropdownInitialized || racks.length === 0) return;
         const select = document.getElementById('jump-select');
@@ -435,21 +583,19 @@
         dropdownInitialized = true;
     }
 
-    // Pulls camera 2.45m back and shifts lookAt slightly right to offset the side table
     function focusOnRackById(rackId) {
         const entry = rackGroups[rackId];
         if (!entry) return;
 
         const rackCenter = new THREE.Vector3();
         entry.group.getWorldPosition(rackCenter);
-        rackCenter.y = (RACK_HEIGHT / 2) + 0.08; // Includes overhead Rack ID sign
+        rackCenter.y = (RACK_HEIGHT / 2) + 0.12;
 
         const frontDir = new THREE.Vector3(0, 0, 1).applyQuaternion(entry.group.quaternion);
         const rightDir = new THREE.Vector3(1, 0, 0).applyQuaternion(entry.group.quaternion);
 
-        // Shift target slightly right (+0.28m) so the rack sits cleanly to the left of the side table
         const framedTarget = rackCenter.clone().addScaledVector(rightDir, 0.28);
-        flyCamPos = framedTarget.clone().addScaledVector(frontDir, 2.45);
+        flyCamPos = framedTarget.clone().addScaledVector(frontDir, 2.55);
         flyLookAt = framedTarget;
 
         isFocusedOnRack = true;
@@ -460,6 +606,7 @@
         document.getElementById('focused-rack-label').innerText = `Front View: ${rackId}`;
         document.getElementById('jump-select').value = `RACK:${rackId}`;
 
+        updateProximityLOD();
         renderRackUnitTable(entry.data);
     }
 
@@ -489,7 +636,6 @@
         document.getElementById('rack-panel').style.display = 'none';
     });
 
-    // Status Filter Bar Logic
     document.querySelectorAll('.filter-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
@@ -518,55 +664,62 @@
         }
     });
 
-async function syncFloorData() {
-    try {
-        // Cache-busting query (?t=...) ensures browsers always pull fresh JSON updates
-        const [layoutRes, statusRes] = await Promise.all([
-            fetch('floor_layout.json?t=' + Date.now()),
-            fetch('unit_status.json?t=' + Date.now())
-        ]);
-        const layout = await layoutRes.json();
-        const status = await statusRes.json();
+    async function syncFloorData() {
+        if (document.hidden) return;
+        try {
+            const [layoutRes, statusRes] = await Promise.all([
+                fetch('floor_layout.json?t=' + Date.now()),
+                fetch('unit_status.json?t=' + Date.now())
+            ]);
+            if (!layoutRes.ok) throw new Error(`floor_layout.json (${layoutRes.status})`);
+            if (!statusRes.ok) throw new Error(`unit_status.json (${statusRes.status})`);
 
-        // Group units by rack_id (replaces api.php logic)
-        const unitsByRack = {};
-        (status.units || []).forEach(unit => {
-            const uStart = Number(unit.node_location?.u_start || 1);
-            const uHeight = Number(unit.node_location?.u_height || 1);
-            unit.u_start = uStart;
-            unit.u_height = uHeight;
-            unit.u_label = uHeight > 1
-                ? `U${String(uStart).padStart(2, '0')}-U${String(uStart + uHeight - 1).padStart(2, '0')}`
-                : `U${String(uStart).padStart(2, '0')}`;
-            (unitsByRack[unit.rack_id] ||= []).push(unit);
-        });
+            const layout = await layoutRes.json();
+            const status = await statusRes.json();
 
-        const mergedRacks = (layout.racks || [])
-            .map(rack => ({ ...rack, nodes: unitsByRack[rack.rack_id] || [] }))
-            .sort((a, b) => a.line - b.line || a.rack_pos - b.rack_pos);
+            const unitsByRack = {};
+            (status.units || []).forEach(unit => {
+                const uStart  = Number(unit.node_location?.u_start || 1);
+                const uHeight = Number(unit.node_location?.u_height || 1);
+                unit.u_start  = uStart;
+                unit.u_height = uHeight;
+                unit.u_label  = uHeight > 1
+                    ? `U${String(uStart).padStart(2, '0')}-U${String(uStart + uHeight - 1).padStart(2, '0')}`
+                    : `U${String(uStart).padStart(2, '0')}`;
+                (unitsByRack[unit.rack_id] ||= []).push(unit);
+            });
 
-        document.getElementById('floor-title').innerText = layout.floor_name || 'MFG Test Floor';
-        orderedRacks = mergedRacks;
-        populateJumpDropdown(orderedRacks);
-        orderedRacks.forEach(buildOrUpdateRack);
+            const mergedRacks = (layout.racks || [])
+                .map(rack => ({ ...rack, nodes: unitsByRack[rack.rack_id] || [] }))
+                .sort((a, b) => a.line - b.line || a.rack_pos - b.rack_pos);
 
-        clickableNodes = [];
-        Object.values(rackGroups).forEach(entry => {
-            clickableNodes.push(...Object.values(entry.nodeMeshes));
-        });
+            document.getElementById('floor-title').innerText = layout.floor_name || 'MFG Test Floor';
+            orderedRacks = mergedRacks;
+            populateJumpDropdown(orderedRacks);
+            orderedRacks.forEach(buildOrUpdateRack);
 
-        if (currentFocusedRackId && rackGroups[currentFocusedRackId]) {
-            renderRackUnitTable(rackGroups[currentFocusedRackId].data);
+            clickableNodes = [];
+            Object.values(rackGroups).forEach(entry => {
+                clickableNodes.push(...Object.values(entry.nodeMeshes));
+            });
+
+            if (currentFocusedRackId && rackGroups[currentFocusedRackId]) {
+                renderRackUnitTable(rackGroups[currentFocusedRackId].data);
+            }
+
+            const syncEl = document.getElementById('last-sync');
+            syncEl.style.color = '#38bdf8';
+            syncEl.innerText = `JSON Sync: ${status.updated_at || new Date().toLocaleTimeString()}`;
+        } catch (err) {
+            console.error('JSON Sync Error:', err);
+            const syncEl = document.getElementById('last-sync');
+            syncEl.style.color = '#f87171';
+            syncEl.innerText = `Sync Error: ${err.message}`;
         }
-        document.getElementById('last-sync').innerText = `JSON Sync: ${status.updated_at || new Date().toLocaleTimeString()}`;
-    } catch (err) {
-        console.error('JSON Sync Error:', err);
     }
-}
 
     syncFloorData();
     setInterval(syncFloorData, 5000);
-
     const raycaster = new THREE.Raycaster();
     const mouse = new THREE.Vector2();
 
@@ -596,6 +749,7 @@ async function syncFloorData() {
     let ctrlHeld = false;
 
     window.addEventListener('keydown', (e) => {
+        if (document.activeElement === document.getElementById('node-search')) return;
         if (e.code === 'Escape' && isFocusedOnRack) { exitRackFocus(); return; }
         if (isFocusedOnRack && e.code === 'BracketLeft')  { stepRack(-1); return; }
         if (isFocusedOnRack && e.code === 'BracketRight') { stepRack(1); return; }
@@ -619,7 +773,7 @@ async function syncFloorData() {
     });
 
     function updateMovement() {
-        const moveSpeed = 0.12;
+        const moveSpeed = 0.14;
         const rotSpeed  = 0.03;
 
         if (ctrlHeld) {
@@ -645,12 +799,14 @@ async function syncFloorData() {
             if (keys['KeyW'] || keys['ArrowUp'])    { camera.position.addScaledVector(forward, moveSpeed); controls.target.addScaledVector(forward, moveSpeed); }
             if (keys['KeyS'] || keys['ArrowDown'])  { camera.position.addScaledVector(forward, -moveSpeed); controls.target.addScaledVector(forward, -moveSpeed); }
             if (keys['KeyA'] || keys['ArrowLeft'])  { camera.position.addScaledVector(right, -moveSpeed); controls.target.addScaledVector(right, -moveSpeed); }
-            if (keys['KeyD'] || keys['ArrowRight']) { camera.position.addScaledVector(right, moveSpeed); controls.target.addScaledVector(right, speed); }
+            if (keys['KeyD'] || keys['ArrowRight']) { camera.position.addScaledVector(right, moveSpeed); controls.target.addScaledVector(right, moveSpeed); }
         }
     }
 
+    let frameCounter = 0;
     function animate() {
         requestAnimationFrame(animate);
+        if (document.hidden) return;
 
         if (isFocusedOnRack && flyCamPos && flyLookAt) {
             camera.position.lerp(flyCamPos, 0.12);
@@ -659,6 +815,10 @@ async function syncFloorData() {
         } else {
             updateMovement();
             controls.update();
+        }
+
+        if (++frameCounter % 10 === 0) {
+            updateProximityLOD();
         }
 
         renderer.render(scene, camera);
