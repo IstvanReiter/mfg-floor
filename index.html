@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>MFG Test Floor 3D - Search & Smart Rack Headers</title>
+    <title>MFG Test Floor 3D - Ultra-Optimized</title>
     <style>
         body { margin: 0; overflow: hidden; background: #111827; font-family: 'Segoe UI', sans-serif; color: #fff; }
         #hud {
@@ -125,13 +125,15 @@
     camera.position.set(1.75, 1.65, 6.0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
     renderer.setSize(window.innerWidth, window.innerHeight);
     document.body.appendChild(renderer.domElement);
 
+    let needsRender = true;
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(1.75, 1.3, 0);
     controls.maxPolarAngle = Math.PI - 0.05;
+    controls.addEventListener('change', () => { needsRender = true; });
 
     scene.add(new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.3));
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
@@ -162,6 +164,10 @@
     const sharedEdgesMat   = new THREE.LineBasicMaterial({ color: 0x64748b });
     const sharedBeaconGeo  = new THREE.BoxGeometry(RACK_WIDTH * 0.92, 0.055, RACK_DEPTH * 0.92);
 
+    // Single InstancedMesh renders all 300+ cabinets in 1 GPU draw call
+    let instancedCabinets = null;
+    let instanceIdToRackId = [];
+
     const nodeGeoCache = {};
     function getSharedNodeGeo(uHeight) {
         if (!nodeGeoCache[uHeight]) {
@@ -182,7 +188,6 @@
         sharedFlatMaterials[st] = new THREE.MeshBasicMaterial({ color: hex });
     });
 
-    // Compute smart overall health state & counts for a rack
     function getRackHealthSummary(rackData) {
         const counts = { PASS: 0, RUNNING: 0, WARNING: 0, FAIL: 0, IDLE: 0 };
         (rackData.nodes || []).forEach(n => {
@@ -198,7 +203,6 @@
         return { counts, overall, color: statusHex[overall] };
     }
 
-    // Draws overhead sign with smart priority border + Pass/Run/Warn/Fail counts
     function drawRackHeaderTexture(rackData, health) {
         const canvas = document.createElement('canvas');
         canvas.width = 360;
@@ -207,23 +211,17 @@
 
         ctx.fillStyle = 'rgba(15, 23, 42, 0.95)';
         ctx.fillRect(0, 0, 360, 104);
-
-        // Top priority color bar
         ctx.fillStyle = health.color;
         ctx.fillRect(0, 0, 360, 12);
-
-        // Border matching highest severity status in this rack
         ctx.strokeStyle = health.color;
         ctx.lineWidth = 5;
         ctx.strokeRect(2.5, 2.5, 355, 99);
 
-        // Rack ID & Grid Location
         ctx.fillStyle = '#f8fafc';
         ctx.font = 'bold 25px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(`${rackData.rack_id} (L${rackData.line}-P${rackData.rack_pos})`, 180, 42);
 
-        // Color-coded status count breakdown (P / R / W / F)
         const c = health.counts;
         const items = [
             { label: `P:${c.PASS}`,    color: '#4ade80' },
@@ -319,7 +317,6 @@
     const rackGroups = {};
     let orderedRacks = [];
     let clickableNodes = [];
-    const clickableRacks = [];
 
     let activeStatusFilter = 'ALL';
     let isFocusedOnRack = false;
@@ -328,6 +325,30 @@
     let flyCamPos = null;
     let flyLookAt = null;
     let dropdownInitialized = false;
+
+    function rebuildInstancedCabinets(racks) {
+        if (instancedCabinets) {
+            scene.remove(instancedCabinets);
+            instancedCabinets.dispose();
+        }
+        instanceIdToRackId = [];
+        instancedCabinets = new THREE.InstancedMesh(sharedCabinetGeo, sharedCabinetMat, racks.length);
+
+        const dummy = new THREE.Object3D();
+        racks.forEach((rack, idx) => {
+            const xPos = (rack.line - 1) * LINE_SPACING;
+            const zPos = -(rack.rack_pos - 1) * RACK_SPACING;
+            dummy.position.set(xPos, RACK_HEIGHT / 2, zPos);
+            dummy.rotation.y = rack.facing === 'right' ? Math.PI / 2 : (rack.facing === 'left' ? -Math.PI / 2 : 0);
+            dummy.updateMatrix();
+            instancedCabinets.setMatrixAt(idx, dummy.matrix);
+            instanceIdToRackId[idx] = rack.rack_id;
+        });
+
+        instancedCabinets.instanceMatrix.needsUpdate = true;
+        instancedCabinets.computeBoundingSphere();
+        scene.add(instancedCabinets);
+    }
 
     function renderRackUnitTable(rackData) {
         const panel = document.getElementById('rack-panel');
@@ -382,7 +403,6 @@
             tbody.appendChild(tr);
         });
     }
-
     function highlightNodeMesh(rackId, nodeKey) {
         Object.values(rackGroups).forEach(entry => {
             Object.values(entry.nodeMeshes).forEach(m => m.position.z = (RACK_DEPTH / 2) + 0.015);
@@ -390,15 +410,20 @@
         selectedNodeKey = nodeKey;
         const targetMesh = rackGroups[rackId]?.nodeMeshes[nodeKey];
         if (targetMesh) targetMesh.position.z = (RACK_DEPTH / 2) + 0.07;
+        needsRender = true;
     }
 
     function updateProximityLOD() {
+        let changed = false;
         Object.values(rackGroups).forEach(entry => {
             const distSq = camera.position.distanceToSquared(entry.group.position);
             const wantDetailed = distSq < LOD_DISTANCE_SQ || entry.data.rack_id === currentFocusedRackId;
 
             if (entry.isDetailed === wantDetailed) return;
             entry.isDetailed = wantDetailed;
+            entry.uRailMesh.visible = wantDetailed;
+            entry.wireframe.visible = wantDetailed;
+            changed = true;
 
             Object.values(entry.nodeMeshes).forEach(mesh => {
                 const node = mesh.userData;
@@ -418,6 +443,7 @@
                 }
             });
         });
+        if (changed) needsRender = true;
     }
 
     function buildOrUpdateRack(rackData) {
@@ -427,17 +453,12 @@
 
         if (!entry) {
             const group = new THREE.Group();
-            const frameMesh = new THREE.Mesh(sharedCabinetGeo, sharedCabinetMat);
-            frameMesh.position.y = RACK_HEIGHT / 2;
-            frameMesh.userData = { rackId: rackData.rack_id };
-            group.add(frameMesh);
-            clickableRacks.push(frameMesh);
 
             const wireframe = new THREE.LineSegments(sharedEdgesGeo, sharedEdgesMat);
             wireframe.position.y = RACK_HEIGHT / 2;
+            wireframe.visible = false;
             group.add(wireframe);
 
-            // Smart color-coded top roof beacon (visible down the entire aisle)
             const beaconMesh = new THREE.Mesh(
                 sharedBeaconGeo,
                 sharedFlatMaterials[health.overall] || dimmedFlatMaterial
@@ -445,14 +466,15 @@
             beaconMesh.position.y = RACK_HEIGHT + 0.03;
             group.add(beaconMesh);
 
-            // Overhead floating rack status badge
             const spriteMat = new THREE.SpriteMaterial({ map: drawRackHeaderTexture(rackData, health) });
             const labelSprite = new THREE.Sprite(spriteMat);
             labelSprite.scale.set(1.15, 0.33, 1);
             labelSprite.position.set(0, RACK_HEIGHT + 0.28, 0);
             group.add(labelSprite);
 
-            group.add(getSharedURailMesh(rackData.total_u || 42));
+            const uRailMesh = getSharedURailMesh(rackData.total_u || 42);
+            uRailMesh.visible = false;
+            group.add(uRailMesh);
 
             const xPos = (rackData.line - 1) * LINE_SPACING;
             const zPos = -(rackData.rack_pos - 1) * RACK_SPACING;
@@ -462,11 +484,10 @@
             else if (rackData.facing === 'left') group.rotation.y = -Math.PI / 2;
 
             scene.add(group);
-            entry = { group, data: rackData, nodeMeshes: {}, beaconMesh, labelSprite, headerSig, isDetailed: null };
+            entry = { group, data: rackData, nodeMeshes: {}, beaconMesh, labelSprite, uRailMesh, wireframe, headerSig, isDetailed: null };
             rackGroups[rackData.rack_id] = entry;
         } else {
             entry.data = rackData;
-            // Update roof beacon & overhead badge only if counts changed
             if (entry.headerSig !== headerSig) {
                 entry.beaconMesh.material = sharedFlatMaterials[health.overall] || dimmedFlatMaterial;
                 entry.labelSprite.material.map.dispose();
@@ -479,6 +500,8 @@
         const activeKeys = new Set();
         const isNear = camera.position.distanceToSquared(entry.group.position) < LOD_DISTANCE_SQ || rackData.rack_id === currentFocusedRackId;
         entry.isDetailed = isNear;
+        entry.uRailMesh.visible = isNear;
+        entry.wireframe.visible = isNear;
 
         rackData.nodes.forEach(node => {
             const nodeKey = `${rackData.rack_id}_${node.u_start}`;
@@ -528,14 +551,14 @@
             }
         });
     }
-    // Search any Node ID (exact or partial match) and jump straight to its rack & U-slot
     function searchAndJumpToNode() {
         const query = document.getElementById('node-search').value.trim().toUpperCase();
         const msgEl = document.getElementById('search-msg');
         if (!query) { msgEl.innerText = ''; return; }
 
         for (const rack of orderedRacks) {
-            const match = (rack.nodes || []).find(n => n.node_id.toUpperCase().includes(query));
+            const nodes = rack.nodes || [];
+            const match = nodes.find(n => n.node_id.toUpperCase().includes(query));
             if (match) {
                 const nodeKey = `${rack.rack_id}_${match.u_start}`;
                 highlightNodeMesh(rack.rack_id, nodeKey);
@@ -601,6 +624,7 @@
         isFocusedOnRack = true;
         currentFocusedRackId = rackId;
         controls.enabled = false;
+        needsRender = true;
 
         document.getElementById('rack-nav').style.display = 'block';
         document.getElementById('focused-rack-label').innerText = `Front View: ${rackId}`;
@@ -616,10 +640,10 @@
         flyCamPos = null;
         flyLookAt = null;
         controls.enabled = true;
+        needsRender = true;
         document.getElementById('rack-nav').style.display = 'none';
         document.getElementById('rack-panel').style.display = 'none';
     }
-
     function stepRack(delta) {
         if (!currentFocusedRackId || orderedRacks.length === 0) return;
         const idx = orderedRacks.findIndex(r => r.rack_id === currentFocusedRackId);
@@ -646,6 +670,7 @@
             if (currentFocusedRackId && rackGroups[currentFocusedRackId]) {
                 renderRackUnitTable(rackGroups[currentFocusedRackId].data);
             }
+            needsRender = true;
         });
     });
 
@@ -661,6 +686,7 @@
             const xPos = ((lineNum - 1) * LINE_SPACING) + (LINE_SPACING / 2);
             camera.position.set(xPos, 1.65, 5.0);
             controls.target.set(xPos, 1.3, -2.0);
+            needsRender = true;
         }
     });
 
@@ -678,7 +704,8 @@
             const status = await statusRes.json();
 
             const unitsByRack = {};
-            (status.units || []).forEach(unit => {
+            const allUnits = status.units || [];
+            allUnits.forEach(unit => {
                 const uStart  = Number(unit.node_location?.u_start || 1);
                 const uHeight = Number(unit.node_location?.u_height || 1);
                 unit.u_start  = uStart;
@@ -686,16 +713,24 @@
                 unit.u_label  = uHeight > 1
                     ? `U${String(uStart).padStart(2, '0')}-U${String(uStart + uHeight - 1).padStart(2, '0')}`
                     : `U${String(uStart).padStart(2, '0')}`;
-                (unitsByRack[unit.rack_id] ||= []).push(unit);
+                if (!unitsByRack[unit.rack_id]) unitsByRack[unit.rack_id] = [];
+                unitsByRack[unit.rack_id].push(unit);
             });
 
-            const mergedRacks = (layout.racks || [])
+            const rawRacks = layout.racks || [];
+            const mergedRacks = rawRacks
                 .map(rack => ({ ...rack, nodes: unitsByRack[rack.rack_id] || [] }))
                 .sort((a, b) => a.line - b.line || a.rack_pos - b.rack_pos);
 
+            const layoutChanged = mergedRacks.length !== orderedRacks.length;
             document.getElementById('floor-title').innerText = layout.floor_name || 'MFG Test Floor';
             orderedRacks = mergedRacks;
             populateJumpDropdown(orderedRacks);
+
+            if (layoutChanged || !instancedCabinets) {
+                rebuildInstancedCabinets(orderedRacks);
+            }
+
             orderedRacks.forEach(buildOrUpdateRack);
 
             clickableNodes = [];
@@ -710,6 +745,7 @@
             const syncEl = document.getElementById('last-sync');
             syncEl.style.color = '#38bdf8';
             syncEl.innerText = `JSON Sync: ${status.updated_at || new Date().toLocaleTimeString()}`;
+            needsRender = true;
         } catch (err) {
             console.error('JSON Sync Error:', err);
             const syncEl = document.getElementById('last-sync');
@@ -732,16 +768,25 @@
 
         const nodeHits = raycaster.intersectObjects(clickableNodes);
         if (nodeHits.length > 0) {
-            const d = nodeHits[0].object.userData;
+            const firstHit = nodeHits[0];
+            const d = firstHit.object.userData;
             highlightNodeMesh(d.rackId, d.nodeKey);
             focusOnRackById(d.rackId);
             return;
         }
 
-        const rackHits = raycaster.intersectObjects(clickableRacks);
-        if (rackHits.length > 0) {
-            selectedNodeKey = null;
-            focusOnRackById(rackHits[0].object.userData.rackId);
+        if (instancedCabinets) {
+            const rackHits = raycaster.intersectObject(instancedCabinets);
+            if (rackHits.length > 0) {
+                const firstRack = rackHits[0];
+                if (firstRack.instanceId !== undefined) {
+                    const hitRackId = instanceIdToRackId[firstRack.instanceId];
+                    if (hitRackId) {
+                        selectedNodeKey = null;
+                        focusOnRackById(hitRackId);
+                    }
+                }
+            }
         }
     });
 
@@ -771,7 +816,6 @@
         Object.keys(keys).forEach(k => keys[k] = false);
         ctrlHeld = false;
     });
-
     function updateMovement() {
         const moveSpeed = 0.14;
         const rotSpeed  = 0.03;
@@ -808,20 +852,32 @@
         requestAnimationFrame(animate);
         if (document.hidden) return;
 
+        const isMoving = Object.values(keys).some(Boolean);
+
         if (isFocusedOnRack && flyCamPos && flyLookAt) {
-            camera.position.lerp(flyCamPos, 0.12);
-            controls.target.lerp(flyLookAt, 0.12);
+            camera.position.lerp(flyCamPos, 0.14);
+            controls.target.lerp(flyLookAt, 0.14);
             camera.lookAt(controls.target);
-        } else {
+            needsRender = true;
+
+            if (camera.position.distanceToSquared(flyCamPos) < 0.0001) {
+                camera.position.copy(flyCamPos);
+                controls.target.copy(flyLookAt);
+                flyCamPos = null;
+            }
+        } else if (isMoving) {
             updateMovement();
             controls.update();
+            needsRender = true;
         }
 
-        if (++frameCounter % 10 === 0) {
-            updateProximityLOD();
+        if (needsRender) {
+            if (++frameCounter % 5 === 0) {
+                updateProximityLOD();
+            }
+            renderer.render(scene, camera);
+            needsRender = false;
         }
-
-        renderer.render(scene, camera);
     }
     animate();
 
@@ -829,6 +885,7 @@
         camera.aspect = window.innerWidth / window.innerHeight;
         camera.updateProjectionMatrix();
         renderer.setSize(window.innerWidth, window.innerHeight);
+        needsRender = true;
     });
 </script>
 </body>
