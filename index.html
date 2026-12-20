@@ -54,6 +54,12 @@
 <div id="hud">
     <h3 id="floor-title" style="margin:0 0 4px 0;">MFG Test Floor Twin</h3>
     <div id="last-sync" style="font-size:12px; color:#38bdf8;">Syncing JSON configs...</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-top:8px;">
+        <button id="cam-corridor" style="font-size:11px;">🚶 Corridor View</button>
+        <button id="cam-top" style="font-size:11px;">🛰️ Top Overview</button>
+        <button id="cam-hall" style="font-size:11px;">🏢 Hall Entrance</button>
+        <button id="cam-fail" style="font-size:11px; color:#f87171;">🚨 Next Fail</button>
+    </div>
 
     <div class="nav-bar">
         <input type="text" id="node-search" placeholder="Search Node ID (e.g. NODE-10042)..." style="flex:1;">
@@ -725,6 +731,7 @@
             const layoutChanged = mergedRacks.length !== orderedRacks.length;
             document.getElementById('floor-title').innerText = layout.floor_name || 'MFG Test Floor';
             orderedRacks = mergedRacks;
+            updateFloorBounds(orderedRacks);
             populateJumpDropdown(orderedRacks);
 
             if (layoutChanged || !instancedCabinets) {
@@ -816,6 +823,83 @@
         Object.keys(keys).forEach(k => keys[k] = false);
         ctrlHeld = false;
     });
+        // Dynamic floor boundaries calculated from your loaded racks
+    let floorBounds = { minX: -5, maxX: 40, minZ: -38, maxZ: 12 };
+
+    function updateFloorBounds(racks) {
+        if (!racks || racks.length === 0) return;
+        const maxLine = Math.max(...racks.map(r => r.line));
+        const maxPos  = Math.max(...racks.map(r => r.rack_pos));
+
+        floorBounds = {
+            minX: -4.5,
+            maxX: ((maxLine - 1) * LINE_SPACING) + 4.5,
+            minZ: -((maxPos - 1) * RACK_SPACING) - 5.0,
+            maxZ: 8.5
+        };
+    }
+
+    // Prevents camera & look-target from going under the floor or outside the hall
+    function clampCameraBounds() {
+        camera.position.x = THREE.MathUtils.clamp(camera.position.x, floorBounds.minX, floorBounds.maxX);
+        camera.position.y = THREE.MathUtils.clamp(camera.position.y, 0.45, 38.0); // Never go under floor
+        camera.position.z = THREE.MathUtils.clamp(camera.position.z, floorBounds.minZ, floorBounds.maxZ);
+
+        controls.target.x = THREE.MathUtils.clamp(controls.target.x, floorBounds.minX, floorBounds.maxX);
+        controls.target.y = THREE.MathUtils.clamp(controls.target.y, 0.20, 25.0);
+        controls.target.z = THREE.MathUtils.clamp(controls.target.z, floorBounds.minZ, floorBounds.maxZ);
+    }
+
+    // Smooth camera preset teleport helper
+    function setCameraPreset(camX, camY, camZ, targetX, targetY, targetZ) {
+        exitRackFocus();
+        camera.position.set(camX, camY, camZ);
+        controls.target.set(targetX, targetY, targetZ);
+        clampCameraBounds();
+        controls.update();
+        needsRender = true;
+    }
+
+    document.getElementById('cam-corridor').addEventListener('click', () => {
+        setCameraPreset(1.75, 1.65, 5.5, 1.75, 1.3, -4.0);
+    });
+
+    document.getElementById('cam-top').addEventListener('click', () => {
+        const midX = (floorBounds.minX + floorBounds.maxX) / 2;
+        const midZ = (floorBounds.minZ + floorBounds.maxZ) / 2;
+        setCameraPreset(midX, 26.0, midZ + 6.0, midX, 0.0, midZ);
+    });
+
+    document.getElementById('cam-hall').addEventListener('click', () => {
+        const midX = (floorBounds.minX + floorBounds.maxX) / 2;
+        setCameraPreset(midX, 6.5, 7.5, midX, 1.2, -12.0);
+    });
+
+    let failCycleIndex = 0;
+    document.getElementById('cam-fail').addEventListener('click', () => {
+        const failedUnits = [];
+        orderedRacks.forEach(rack => {
+            (rack.nodes || []).forEach(node => {
+                if (node.node_status === 'FAIL') failedUnits.push({ rack, node });
+            });
+        });
+
+        const msgEl = document.getElementById('search-msg');
+        if (failedUnits.length === 0) {
+            msgEl.style.color = '#4ade80';
+            msgEl.innerText = 'Zero FAIL units across the floor!';
+            return;
+        }
+
+        const pick = failedUnits[failCycleIndex % failedUnits.length];
+        failCycleIndex++;
+        const nodeKey = `${pick.rack.rack_id}_${pick.node.u_start}`;
+        highlightNodeMesh(pick.rack.rack_id, nodeKey);
+        focusOnRackById(pick.rack.rack_id);
+        msgEl.style.color = '#f87171';
+        msgEl.innerText = `Fail ${((failCycleIndex - 1) % failedUnits.length) + 1}/${failedUnits.length}: ${pick.node.node_id} (${pick.rack.rack_id})`;
+    });
+
     function updateMovement() {
         const moveSpeed = 0.14;
         const rotSpeed  = 0.03;
@@ -867,6 +951,7 @@
             }
         } else if (isMoving) {
             updateMovement();
+            clampCameraBounds();
             controls.update();
             needsRender = true;
         }
