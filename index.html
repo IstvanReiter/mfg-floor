@@ -230,6 +230,159 @@
     );
     scene.add(wallBoardFrame);
 
+     // --- CORRIDOR FLOOR YIELD DECALS ---
+    const corridorDecals = {}; // Keyed by corridorX.toFixed(2)
+
+    function drawCorridorFloorTexture(title, counts, yieldPct, yieldColor) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 512;
+        canvas.height = 1024;
+        const ctx = canvas.getContext('2d');
+
+        // Semi-transparent dark floor marking plate
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(16, 16, 480, 992);
+
+        // High-visibility safety border matching corridor health
+        ctx.strokeStyle = yieldColor;
+        ctx.lineWidth = 14;
+        ctx.strokeRect(23, 23, 466, 978);
+
+        // Direction arrow pointing down the aisle (-Z)
+        ctx.fillStyle = yieldColor;
+        ctx.beginPath();
+        ctx.moveTo(256, 70);
+        ctx.lineTo(356, 175);
+        ctx.lineTo(296, 175);
+        ctx.lineTo(296, 250);
+        ctx.lineTo(216, 250);
+        ctx.lineTo(216, 175);
+        ctx.lineTo(156, 175);
+        ctx.closePath();
+        ctx.fill();
+
+        // Corridor Title
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 44px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(title, 256, 330);
+
+        // Corridor Yield %
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 28px sans-serif';
+        ctx.fillText('CORRIDOR YIELD', 256, 415);
+
+        ctx.fillStyle = yieldColor;
+        ctx.font = 'bold 115px monospace';
+        ctx.fillText(`${yieldPct}%`, 256, 535);
+
+        // Breakdown counts
+        ctx.font = 'bold 34px monospace';
+        ctx.fillStyle = '#4ade80';
+        ctx.fillText(`PASS : ${counts.PASS}`, 256, 655);
+
+        ctx.fillStyle = '#60a5fa';
+        ctx.fillText(`RUN  : ${counts.RUNNING}`, 256, 715);
+
+        ctx.fillStyle = '#facc15';
+        ctx.fillText(`WARN : ${counts.WARNING}`, 256, 775);
+
+        ctx.fillStyle = '#f87171';
+        ctx.fillText(`FAIL : ${counts.FAIL}`, 256, 835);
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        return tex;
+    }
+
+       function updateCorridorFloorDecals(racks) {
+        const corridorMap = new Map();
+
+        racks.forEach(rack => {
+            const rackX = (rack.line - 1) * LINE_SPACING;
+            const corridorX = rack.facing === 'left'
+                ? rackX - (LINE_SPACING / 2)
+                : rackX + (LINE_SPACING / 2);
+
+            const key = corridorX.toFixed(2);
+            if (!corridorMap.has(key)) {
+                corridorMap.set(key, { x: corridorX, lines: new Set(), racks: [] });
+            }
+            const entry = corridorMap.get(key);
+            entry.lines.add(rack.line);
+            entry.racks.push(rack);
+        });
+
+        const maxPos = racks.length > 0 ? Math.max(...racks.map(r => r.rack_pos)) : 30;
+        const midZ = -((maxPos - 1) * RACK_SPACING) / 2;
+
+        corridorMap.forEach((cData, key) => {
+            const counts = { PASS: 0, RUNNING: 0, WARNING: 0, FAIL: 0, IDLE: 0 };
+            cData.racks.forEach(r => {
+                (r.nodes || []).forEach(n => {
+                    if (counts[n.node_status] !== undefined) counts[n.node_status]++;
+                });
+            });
+
+            const completed = counts.PASS + counts.FAIL;
+            const yieldPct = completed > 0 ? ((counts.PASS / completed) * 100).toFixed(1) : '100.0';
+            const yieldColor = counts.FAIL > 0 ? '#f87171' : (counts.WARNING > 0 ? '#facc15' : '#4ade80');
+
+            const sortedLines = [...cData.lines].sort((a, b) => a - b);
+            const title = sortedLines.length > 1
+                ? `AISLE L${String(sortedLines[0]).padStart(2, '0')}–L${String(sortedLines[1]).padStart(2, '0')}`
+                : `AISLE L${String(sortedLines[0]).padStart(2, '0')}`;
+
+            const sig = `${title}_${counts.PASS}_${counts.RUNNING}_${counts.WARNING}_${counts.FAIL}`;
+
+            let decal = corridorDecals[key];
+            if (!decal) {
+                const geo = new THREE.PlaneGeometry(1.4, 2.2);
+                const mat = new THREE.MeshBasicMaterial({
+                    map: drawCorridorFloorTexture(title, counts, yieldPct, yieldColor),
+                    transparent: true,
+                    side: THREE.DoubleSide
+                });
+
+                // Helper: Create a tilted floor-standing board (tilted 32° back so it reads like a podium)
+                const createTiltedSign = (zPos) => {
+                    const pivot = new THREE.Group();
+                    pivot.position.set(cData.x, 0.02, zPos);
+
+                    const board = new THREE.Mesh(geo, mat);
+                    board.position.y = 0.92;
+                    board.rotation.x = -0.56; // ~32 degree upward tilt toward viewer's eyes
+                    pivot.add(board);
+
+                    scene.add(pivot);
+                    return pivot;
+                };
+
+                const frontPivot = createTiltedSign(2.1);
+                const midPivot   = createTiltedSign(midZ);
+
+                corridorDecals[key] = { frontPivot, midPivot, mat, sig };
+            } else if (decal.sig !== sig) {
+                decal.mat.map.dispose();
+                decal.mat.map = drawCorridorFloorTexture(title, counts, yieldPct, yieldColor);
+                decal.mat.needsUpdate = true;
+                decal.sig = sig;
+            }
+        });
+    }
+
+    // Rotate each floor sign smoothly around Y so it always faces the camera
+    function updateCorridorSignsOrientation() {
+        Object.values(corridorDecals).forEach(decal => {
+            [decal.frontPivot, decal.midPivot].forEach(pivot => {
+                if (!pivot) return;
+                const dx = camera.position.x - pivot.position.x;
+                const dz = camera.position.z - pivot.position.z;
+                pivot.rotation.y = Math.atan2(dx, dz);
+            });
+        });
+    }
+
 
     function updateWallDashboard(floorName, racks, timestamp) {
         const ctx = wallBoardCanvas.getContext('2d');
@@ -1113,6 +1266,7 @@
             Object.values(rackGroups).forEach(entry => {
                 clickableNodes.push(...Object.values(entry.nodeMeshes));
             });
+            updateCorridorFloorDecals(orderedRacks);
 
             if (currentFocusedRackId && rackGroups[currentFocusedRackId]) {
                 renderRackUnitTable(rackGroups[currentFocusedRackId].data);
@@ -1613,6 +1767,7 @@ document.getElementById('dpad-turn-right').addEventListener('click', () => quick
             if (++frameCounter % 5 === 0) {
                 updateProximityLOD();
             }
+            updateCorridorSignsOrientation();
             renderer.render(scene, camera);
             needsRender = false;
         }
