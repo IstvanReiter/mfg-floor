@@ -208,6 +208,178 @@
     floorMesh.position.y = -0.002;
     scene.add(floorMesh);
     scene.add(new THREE.GridHelper(160, 160, 0x475569, 0x334155));
+    // --- 3D END-WALL YIELD & TOP FAILURES DASHBOARD ---
+    const wallBoardCanvas = document.createElement('canvas');
+    wallBoardCanvas.width = 2048;
+    wallBoardCanvas.height = 768;
+    const wallBoardTex = new THREE.CanvasTexture(wallBoardCanvas);
+    wallBoardTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+        const BOARD_W = 28.0;
+    const BOARD_H = 8.0;
+
+    const wallBoardMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(BOARD_W, BOARD_H),
+        new THREE.MeshBasicMaterial({ map: wallBoardTex, fog: false, side: THREE.DoubleSide })
+    );
+    scene.add(wallBoardMesh);
+
+    const wallBoardFrame = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.PlaneGeometry(BOARD_W + 0.2, BOARD_H + 0.2)),
+        new THREE.LineBasicMaterial({ color: 0x38bdf8, fog: false })
+    );
+    scene.add(wallBoardFrame);
+
+
+    function updateWallDashboard(floorName, racks, timestamp) {
+        const ctx = wallBoardCanvas.getContext('2d');
+        const W = wallBoardCanvas.width;
+        const H = wallBoardCanvas.height;
+
+        // Dark slate scoreboard background
+        ctx.fillStyle = '#090d16';
+        ctx.fillRect(0, 0, W, H);
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 10;
+        ctx.strokeRect(5, 5, W - 10, H - 10);
+
+        // Top Header Bar
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(10, 10, W - 20, 95);
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = 'bold 42px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(`📊 ${floorName.toUpperCase()} — LIVE TEST YIELD & ANDON BOARD`, 40, 72);
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '28px monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(`UPDATED: ${timestamp}`, W - 40, 70);
+
+        // Calculate Yield & Failure Frequencies from loaded racks/units
+        const counts = { PASS: 0, RUNNING: 0, WARNING: 0, FAIL: 0, IDLE: 0 };
+        const errorFreq = {};
+        let totalUnits = 0;
+
+        racks.forEach(rack => {
+            (rack.nodes || []).forEach(node => {
+                totalUnits++;
+                if (counts[node.node_status] !== undefined) counts[node.node_status]++;
+                if (node.node_status === 'FAIL') {
+                    const errCode = node.error || 'UNKNOWN_FAULT';
+                    errorFreq[errCode] = (errorFreq[errCode] || 0) + 1;
+                }
+            });
+        });
+
+        const completedUnits = counts.PASS + counts.FAIL;
+        const yieldPct = completedUnits > 0 ? ((counts.PASS / completedUnits) * 100).toFixed(1) : '100.0';
+        const yieldColor = yieldPct >= 95 ? '#4ade80' : (yieldPct >= 85 ? '#facc15' : '#f87171');
+
+        // Left Card: Overall Yield %
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(40, 135, 560, 585);
+        ctx.strokeStyle = yieldColor;
+        ctx.lineWidth = 6;
+        ctx.strokeRect(40, 135, 560, 585);
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 32px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('CURRENT TEST YIELD', 320, 210);
+
+        ctx.fillStyle = yieldColor;
+        ctx.font = 'bold 145px monospace';
+        ctx.fillText(`${yieldPct}%`, 320, 390);
+
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '28px sans-serif';
+        ctx.fillText(`${counts.PASS} Passed / ${completedUnits} Completed`, 320, 480);
+        ctx.fillStyle = '#64748b';
+        ctx.fillText(`Total Active UUTs: ${totalUnits} (${racks.length} Racks)`, 320, 540);
+
+        // Middle Card: Status Breakdown Bars
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(635, 135, 650, 585);
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(635, 135, 650, 585);
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 32px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('FLOOR STATUS BREAKDOWN', 670, 200);
+
+        const bars = [
+            { label: 'RUNNING', count: counts.RUNNING, color: '#3b82f6' },
+            { label: 'PASS',    count: counts.PASS,    color: '#22c55e' },
+            { label: 'WARNING', count: counts.WARNING, color: '#eab308' },
+            { label: 'FAIL',    count: counts.FAIL,    color: '#ef4444' },
+            { label: 'IDLE',    count: counts.IDLE,    color: '#64748b' }
+        ];
+
+        const maxBarVal = Math.max(1, ...bars.map(b => b.count));
+        bars.forEach((b, idx) => {
+            const y = 265 + idx * 88;
+            ctx.fillStyle = '#cbd5e1';
+            ctx.font = 'bold 26px monospace';
+            ctx.textAlign = 'left';
+            ctx.fillText(b.label, 670, y);
+
+            ctx.textAlign = 'right';
+            ctx.fillText(String(b.count), 1250, y);
+
+            // Track background
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(670, y + 12, 580, 26);
+
+            // Filled bar
+            const barW = Math.round((b.count / maxBarVal) * 580);
+            ctx.fillStyle = b.color;
+            ctx.fillRect(670, y + 12, barW, 26);
+        });
+
+        // Right Card: Top Failure Codes
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(1320, 135, 688, 585);
+        ctx.strokeStyle = counts.FAIL > 0 ? '#ef4444' : '#334155';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(1320, 135, 688, 585);
+
+        ctx.fillStyle = '#f87171';
+        ctx.font = 'bold 32px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('🚨 TOP FAILURE CODES', 1355, 200);
+
+        const sortedErrors = Object.entries(errorFreq)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 5);
+
+        if (sortedErrors.length === 0) {
+            ctx.fillStyle = '#4ade80';
+            ctx.font = 'bold 30px sans-serif';
+            ctx.fillText('✓ No Active Failures', 1355, 300);
+        } else {
+            sortedErrors.forEach(([errCode, count], idx) => {
+                const y = 275 + idx * 85;
+                ctx.fillStyle = 'rgba(239, 68, 68, 0.16)';
+                ctx.fillRect(1350, y - 36, 625, 62);
+
+                ctx.fillStyle = '#fca5a5';
+                ctx.font = 'bold 25px monospace';
+                ctx.textAlign = 'left';
+                const shortCode = errCode.length > 26 ? errCode.slice(0, 26) + '…' : errCode;
+                ctx.fillText(`${idx + 1}. ${shortCode}`, 1368, y + 3);
+
+                ctx.fillStyle = '#f87171';
+                ctx.font = 'bold 28px monospace';
+                ctx.textAlign = 'right';
+                ctx.fillText(`${count}x`, 1955, y + 3);
+            });
+        }
+
+        wallBoardTex.needsUpdate = true;
+    }
 
     const RACK_WIDTH   = 0.85;
     const RACK_HEIGHT  = 2.15;
@@ -859,6 +1031,7 @@
             activeStatusFilter = btn.dataset.status;
 
             orderedRacks.forEach(buildOrUpdateRack);
+
             if (currentFocusedRackId && rackGroups[currentFocusedRackId]) {
                 renderRackUnitTable(rackGroups[currentFocusedRackId].data);
             }
@@ -931,7 +1104,11 @@
             }
 
             orderedRacks.forEach(buildOrUpdateRack);
-
+            updateWallDashboard(
+            layout.floor_name || 'MFG Test Floor',
+            orderedRacks,
+            status.updated_at || new Date().toLocaleTimeString()
+            );
             clickableNodes = [];
             Object.values(rackGroups).forEach(entry => {
                 clickableNodes.push(...Object.values(entry.nodeMeshes));
@@ -1064,7 +1241,16 @@ document.getElementById('dpad-turn-right').addEventListener('click', () => quick
             minZ: -((maxPos - 1) * RACK_SPACING) - 5.0,
             maxZ: 8.5
         };
+
+        // Start bottom edge of the wall board right above the rack tops & overhead badges (2.65m)
+        const boardBottomY = RACK_HEIGHT + 0.50; // 2.65m above floor
+        const centerX = (floorBounds.minX + floorBounds.maxX) / 2;
+        const backWallZ = floorBounds.minZ + 2.0; // Mounted right at the end of the rack rows
+
+        wallBoardMesh.position.set(centerX, boardBottomY + (BOARD_H / 2), backWallZ);
+        wallBoardFrame.position.copy(wallBoardMesh.position);
     }
+
 
     // Prevents camera & look-target from going under the floor or outside the hall
     function clampCameraBounds() {
