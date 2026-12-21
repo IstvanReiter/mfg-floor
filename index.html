@@ -72,6 +72,9 @@
     </script>
 </head>
 <body>
+<button id="toggle-hud-btn" style="position:fixed; top:15px; left:15px; z-index:50; background:rgba(15,23,42,0.92); border:1px solid #38bdf8; color:#38bdf8; font-weight:bold; padding:6px 12px; border-radius:6px; cursor:pointer; box-shadow:0 2px 10px rgba(0,0,0,0.5); transition: opacity 0.3s ease;">
+    👁️ Hide HUD
+</button>
 
 <div id="hud">
     <h3 id="floor-title" style="margin:0 0 4px 0;">MFG Test Floor Twin</h3>
@@ -82,7 +85,16 @@
         <button id="cam-hall" style="font-size:11px;">🏢 Hall Entrance</button>
         <button id="cam-fail" style="font-size:11px; color:#f87171;">🚨 Next Fail</button>
     </div>
-
+    <div style="margin-top:8px; padding-top:8px; border-top:1px solid #334155;">
+        <div style="display:flex; gap:6px; align-items:center;">
+            <button id="tour-toggle" class="btn-primary" style="flex:1; font-size:11px;">▶ Start Auto-Patrol</button>
+            <span id="tour-speed-label" style="font-size:11px; color:#94a3b8; min-width:54px; text-align:right;">1.0x</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:6px; margin-top:5px;">
+            <span style="font-size:11px; color:#94a3b8;">Speed:</span>
+            <input type="range" id="tour-speed" min="0.2" max="3.0" step="0.1" value="1.0" style="flex:1; padding:0;">
+        </div>
+    </div>
     <div class="nav-bar">
         <input type="text" id="node-search" placeholder="Search Node ID (e.g. NODE-10042)..." style="flex:1;">
         <button id="search-btn" class="btn-primary">Find</button>
@@ -118,7 +130,6 @@
         <b>Click Rack</b>: Full 42U Front View &amp; Table &nbsp;|&nbsp; <b>[ / ]</b>: Prev/Next
     </div>
 </div>
-
 <div id="rack-panel">
     <div style="display:flex; justify-content:space-between; align-items:center;">
         <div>
@@ -127,7 +138,7 @@
         </div>
         <button id="close-panel" style="padding:4px 8px;">✕</button>
     </div>
-
+    <div id="panel-comment-box" style="display:none; margin-top:10px; padding:10px; background:rgba(245, 158, 11, 0.15); border-left:4px solid #f59e0b; border-radius:4px; color:#fde68a; font-size:12px; line-height:1.45; white-space:pre-line;"></div>
     <table>
         <thead>
             <tr>
@@ -290,6 +301,58 @@
         return tex;
     }
 
+    function drawNoteBubbleSprite(commentText) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 420;
+        canvas.height = 130;
+        const ctx = canvas.getContext('2d');
+
+        // Rounded speech bubble background
+        ctx.fillStyle = 'rgba(30, 27, 18, 0.96)';
+        ctx.beginPath();
+        ctx.roundRect(6, 6, 408, 102, 14);
+        ctx.fill();
+
+        // Amber border
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+
+        // Speech bubble pointer triangle at bottom center
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.moveTo(198, 108);
+        ctx.lineTo(222, 108);
+        ctx.lineTo(210, 126);
+        ctx.closePath();
+        ctx.fill();
+
+        // Header label
+        ctx.fillStyle = '#fbbf24';
+        ctx.font = 'bold 18px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('📌 OPERATOR NOTE', 22, 32);
+
+        // Wrap up to 2 lines of text inside the 3D bubble (full text shows in side panel)
+        ctx.fillStyle = '#fef3c7';
+        ctx.font = '18px sans-serif';
+        const lines = commentText.split('\n');
+        const line1 = lines[0].length > 34 ? lines[0].slice(0, 34) + '…' : lines[0];
+        ctx.fillText(line1, 22, 60);
+
+        if (lines[1]) {
+            const line2 = lines[1].length > 34 ? lines[1].slice(0, 34) + '…' : lines[1];
+            ctx.fillText(line2, 22, 86);
+        }
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex }));
+        sprite.scale.set(1.35, 0.42, 1);
+        sprite.position.set(0, RACK_HEIGHT + 0.68, 0); // Floats cleanly above the Rack ID badge
+        return sprite;
+    }
+
     const sharedURailCache = {};
     function getSharedURailMesh(totalU = 42) {
         if (!sharedURailCache[totalU]) {
@@ -412,6 +475,13 @@
             `<span style="color:#60a5fa;">RUN:${c.RUNNING}</span> • ` +
             `<span style="color:#facc15;">WARN:${c.WARNING}</span> • ` +
             `<span style="color:#f87171;">FAIL:${c.FAIL}</span>`;
+        const commentBox = document.getElementById('panel-comment-box');
+        if (rackData.comment && rackData.comment.trim() !== '') {
+            commentBox.style.display = 'block';
+            commentBox.innerText = rackData.comment;
+        } else {
+            commentBox.style.display = 'none';
+        }
 
         const tbody = document.getElementById('unit-table-body');
         tbody.innerHTML = '';
@@ -545,6 +615,27 @@
                 entry.headerSig = headerSig;
             }
         }
+            const commentText = (rackData.comment || '').trim();
+            if (commentText && !entry.noteSprite) {
+                entry.noteSprite = drawNoteBubbleSprite(commentText);
+                entry.noteText = commentText;
+                entry.group.add(entry.noteSprite);
+            } else if (commentText && entry.noteSprite && entry.noteText !== commentText) {
+                entry.group.remove(entry.noteSprite);
+                entry.noteSprite.material.map.dispose();
+                entry.noteSprite.material.dispose();
+                entry.noteSprite = drawNoteBubbleSprite(commentText);
+                entry.noteText = commentText;
+                entry.group.add(entry.noteSprite);
+            } else if (!commentText && entry.noteSprite) {
+                entry.group.remove(entry.noteSprite);
+                entry.noteSprite.material.map.dispose();
+                entry.noteSprite.material.dispose();
+                entry.noteSprite = null;
+                entry.noteText = '';
+            }
+
+            
 
         const activeKeys = new Set();
         const isNear = camera.position.distanceToSquared(entry.group.position) < LOD_DISTANCE_SQ || rackData.rack_id === currentFocusedRackId;
@@ -708,6 +799,58 @@
     document.getElementById('close-panel').addEventListener('click', () => {
         document.getElementById('rack-panel').style.display = 'none';
     });
+    let hudHidden = false;
+    let hudBtnFadeTimer = null;
+    const toggleHudBtn = document.getElementById('toggle-hud-btn');
+
+    function revealHudButtonTemporarily() {
+        if (!hudHidden) return;
+        toggleHudBtn.style.opacity = '1';
+        toggleHudBtn.style.pointerEvents = 'auto';
+
+        clearTimeout(hudBtnFadeTimer);
+        hudBtnFadeTimer = setTimeout(() => {
+            if (hudHidden) {
+                toggleHudBtn.style.opacity = '0';
+                toggleHudBtn.style.pointerEvents = 'none';
+            }
+        }, 1800);
+    }
+
+    toggleHudBtn.addEventListener('click', () => {
+        hudHidden = !hudHidden;
+        document.getElementById('hud').style.display = hudHidden ? 'none' : 'block';
+
+        const dpad = document.getElementById('mobile-dpad');
+        if (dpad) dpad.style.display = hudHidden ? 'none' : '';
+
+        if (hudHidden) {
+            document.getElementById('rack-panel').style.display = 'none';
+            toggleHudBtn.innerText = '👁️ Show HUD';
+            revealHudButtonTemporarily(); // Fades out completely after 1.8s
+        } else {
+            clearTimeout(hudBtnFadeTimer);
+            toggleHudBtn.style.opacity = '1';
+            toggleHudBtn.style.pointerEvents = 'auto';
+            if (currentFocusedRackId && rackGroups[currentFocusedRackId]) {
+                document.getElementById('rack-panel').style.display = 'block';
+            }
+            toggleHudBtn.innerText = '👁️ Hide HUD';
+        }
+    });
+
+    // Wake up the Show HUD button when mouse moves near top-left corner or on touch
+    window.addEventListener('mousemove', (e) => {
+        if (hudHidden && e.clientX < 220 && e.clientY < 120) {
+            revealHudButtonTemporarily();
+        }
+    });
+
+    window.addEventListener('touchstart', () => {
+        if (hudHidden) revealHudButtonTemporarily();
+    }, { passive: true });
+
+
 
     document.querySelectorAll('.filter-btn').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -767,14 +910,20 @@
             });
 
             const rawRacks = layout.racks || [];
+            const commentsMap = status.rack_comments || {};
             const mergedRacks = rawRacks
-                .map(rack => ({ ...rack, nodes: unitsByRack[rack.rack_id] || [] }))
+                .map(rack => ({
+                    ...rack,
+                    comment: commentsMap[rack.rack_id] || rack.comment || '',
+                    nodes: unitsByRack[rack.rack_id] || []
+                }))
                 .sort((a, b) => a.line - b.line || a.rack_pos - b.rack_pos);
 
             const layoutChanged = mergedRacks.length !== orderedRacks.length;
             document.getElementById('floor-title').innerText = layout.floor_name || 'MFG Test Floor';
             orderedRacks = mergedRacks;
             updateFloorBounds(orderedRacks);
+            buildCorridorTourPath(orderedRacks);
             populateJumpDropdown(orderedRacks);
 
             if (layoutChanged || !instancedCabinets) {
@@ -852,6 +1001,10 @@
         if (!e.ctrlKey && ['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) {
             if (isFocusedOnRack) exitRackFocus();
         }
+        // Add near your other listeners in Block 5A:
+        renderer.domElement.addEventListener('pointerdown', () => {
+            if (tourActive) setTourState(false);
+        });
         keys[e.code] = true;
         ctrlHeld = e.ctrlKey;
         if (e.ctrlKey && e.code.startsWith('Arrow')) e.preventDefault();
@@ -1004,15 +1157,255 @@ document.getElementById('dpad-turn-right').addEventListener('click', () => quick
             if (keys['KeyD'] || keys['ArrowRight']) { camera.position.addScaledVector(right, moveSpeed); controls.target.addScaledVector(right, moveSpeed); }
         }
     }
+    // --- AUTO-PATROL CORRIDOR TOUR ENGINE ---
+    let tourActive = false;
+    let tourSpeedMultiplier = 1.0;
+    let tourWaypoints = [];
+    let tourIndex = 0;
+    let tourPauseTimer = 0;
+    let lastFrameTime = performance.now();
+
+    function buildCorridorTourPath(racks) {
+        tourWaypoints = [];
+        if (!racks || racks.length === 0) return;
+
+        // Group racks by the exact centerline X of the corridor their front face opens into
+        const corridorMap = new Map();
+
+        racks.forEach(rack => {
+            const rackX = (rack.line - 1) * LINE_SPACING;
+            // Front face (+Z local) points +X when facing 'right', and -X when facing 'left'
+            const corridorX = rack.facing === 'left'
+                ? rackX - (LINE_SPACING / 2)
+                : rackX + (LINE_SPACING / 2);
+
+            const key = corridorX.toFixed(2);
+            if (!corridorMap.has(key)) {
+                corridorMap.set(key, { x: corridorX, racks: [] });
+            }
+            corridorMap.get(key).racks.push(rack);
+        });
+
+        // Sort corridors from left to right across the hall
+        const corridors = [...corridorMap.values()].sort((a, b) => a.x - b.x);
+
+        corridors.forEach((corridor, cIdx) => {
+            const corridorX = corridor.x;
+
+            // Sort racks along this corridor by Z position (Pos 1 -> Pos 30)
+            const aisleRacks = corridor.racks.sort((a, b) => a.rack_pos - b.rack_pos || a.line - b.line);
+            if (aisleRacks.length === 0) return;
+
+            // Alternate direction per corridor (serpentine patrol)
+            const reverseDir = cIdx % 2 === 1;
+            if (reverseDir) aisleRacks.reverse();
+
+            const firstZ = -(aisleRacks[0].rack_pos - 1) * RACK_SPACING;
+            const entryZ = reverseDir ? firstZ - 2.4 : firstZ + 2.4;
+
+            // 1. Safe corridor entrance along exact centerline X
+            tourWaypoints.push({
+                type: 'transit',
+                camPos: new THREE.Vector3(corridorX, 1.65, entryZ),
+                lookAt: new THREE.Vector3(corridorX, 1.35, firstZ),
+                rackId: null
+            });
+
+            // 2. Walk straight down corridorX, pausing at an angled 3/4 view for each rack
+            aisleRacks.forEach(rack => {
+                const entry = rackGroups[rack.rack_id];
+                if (!entry) return;
+
+                const rackWorld = new THREE.Vector3();
+                entry.group.getWorldPosition(rackWorld);
+                rackWorld.y = (RACK_HEIGHT / 2) + 0.08;
+
+                // Camera stays strictly on corridorX, offset slightly along Z for a ~35° angled view
+                const zLead = reverseDir ? -1.15 : 1.15;
+                const camPos = new THREE.Vector3(corridorX, 1.60, rackWorld.z + zLead);
+
+                // Shift lookAt slightly right so the side unit table never covers the rack
+                const rightDir = new THREE.Vector3(1, 0, 0).applyQuaternion(entry.group.quaternion);
+                const lookAt = rackWorld.clone().addScaledVector(rightDir, 0.22);
+
+                tourWaypoints.push({
+                    type: 'inspect',
+                    camPos,
+                    lookAt,
+                    rackId: rack.rack_id
+                });
+            });
+
+            // 3. Safe corridor exit along exact centerline X
+            const lastZ = -(aisleRacks[aisleRacks.length - 1].rack_pos - 1) * RACK_SPACING;
+            const exitZ = reverseDir ? lastZ + 2.4 : lastZ - 2.4;
+            tourWaypoints.push({
+                type: 'transit',
+                camPos: new THREE.Vector3(corridorX, 1.65, exitZ),
+                lookAt: new THREE.Vector3(corridorX, 1.35, exitZ + (reverseDir ? 2.0 : -2.0)),
+                rackId: null
+            });
+        });
+
+        // 4. Elevated overview return flight above the racks (14m high) back to start
+        if (tourWaypoints.length > 1) {
+            const firstWp = tourWaypoints[0];
+            const lastWp  = tourWaypoints[tourWaypoints.length - 1];
+            const midX = (floorBounds.minX + floorBounds.maxX) / 2;
+            const midZ = (floorBounds.minZ + floorBounds.maxZ) / 2;
+
+            tourWaypoints.push({
+                type: 'overview',
+                camPos: new THREE.Vector3(lastWp.camPos.x, 14.0, lastWp.camPos.z),
+                lookAt: new THREE.Vector3(midX, 1.0, midZ),
+                rackId: null
+            });
+
+            tourWaypoints.push({
+                type: 'overview',
+                camPos: new THREE.Vector3(firstWp.camPos.x, 14.0, firstWp.camPos.z),
+                lookAt: new THREE.Vector3(midX, 1.0, midZ),
+                rackId: null
+            });
+        }
+    }
+
+     let tourEntryWaypoint = null; // Temporary safe bridge waypoint when resuming from a new spot
+
+    function findNearestSafeResume(racks) {
+        if (tourWaypoints.length === 0) return;
+
+        // 1. Find the closest corridor waypoint to the user's current camera position
+        let bestIdx = 0;
+        let bestDistSq = Infinity;
+
+        tourWaypoints.forEach((wp, idx) => {
+            if (wp.type === 'overview') return; // Skip ceiling return waypoints
+            const dSq = camera.position.distanceToSquared(wp.camPos);
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                bestIdx = idx;
+            }
+        });
+
+        tourIndex = bestIdx;
+        tourPauseTimer = 0;
+        tourEntryWaypoint = null;
+
+        const targetWp = tourWaypoints[tourIndex];
+
+        // 2. If user moved to a different corridor (X differs by > 0.8m), route around the aisle ends first
+        if (Math.abs(camera.position.x - targetWp.camPos.x) > 0.8) {
+            const frontSafeZ = floorBounds.maxZ - 1.5;
+            const backSafeZ  = floorBounds.minZ + 1.5;
+            const safeEndZ   = Math.abs(camera.position.z - frontSafeZ) < Math.abs(camera.position.z - backSafeZ)
+                ? frontSafeZ
+                : backSafeZ;
+
+            // Step out to the safe perimeter at current X, then slide to target corridor X
+            tourEntryWaypoint = [
+                {
+                    camPos: new THREE.Vector3(camera.position.x, 1.65, safeEndZ),
+                    lookAt: new THREE.Vector3(targetWp.camPos.x, 1.35, safeEndZ)
+                },
+                {
+                    camPos: new THREE.Vector3(targetWp.camPos.x, 1.65, safeEndZ),
+                    lookAt: targetWp.camPos.clone()
+                }
+            ];
+        }
+    }
+
+    function setTourState(active) {
+        tourActive = active;
+        const btn = document.getElementById('tour-toggle');
+        if (tourActive) {
+            if (tourWaypoints.length === 0) buildCorridorTourPath(orderedRacks);
+            findNearestSafeResume(orderedRacks);
+            exitRackFocus();
+            controls.enabled = false;
+            btn.innerText = '⏸ Pause Auto-Patrol';
+            btn.style.background = '#f59e0b';
+            lastFrameTime = performance.now();
+            needsRender = true;
+        } else {
+            controls.enabled = true;
+            btn.innerText = '▶ Resume Auto-Patrol';
+            btn.style.background = '#38bdf8';
+        }
+    }
+   
+
+    document.getElementById('tour-toggle').addEventListener('click', () => {
+        setTourState(!tourActive);
+    });
+
+    document.getElementById('tour-speed').addEventListener('input', (e) => {
+        tourSpeedMultiplier = parseFloat(e.target.value);
+        document.getElementById('tour-speed-label').innerText = `${tourSpeedMultiplier.toFixed(1)}x`;
+    });
 
     let frameCounter = 0;
     function animate() {
         requestAnimationFrame(animate);
+        const now = performance.now();
+        const dt = Math.min((now - lastFrameTime) / 1000, 0.1);
+        lastFrameTime = now;
+
         if (document.hidden) return;
 
         const isMoving = Object.values(keys).some(Boolean);
 
-        if (isFocusedOnRack && flyCamPos && flyLookAt) {
+        if (tourActive && tourWaypoints.length > 0) {
+            // If resuming across corridors, follow safe perimeter bridge points first
+            if (tourEntryWaypoint && tourEntryWaypoint.length > 0) {
+                const bridge = tourEntryWaypoint[0];
+                const moveStep = 3.0 * tourSpeedMultiplier * dt;
+                const dist = camera.position.distanceTo(bridge.camPos);
+
+                if (dist > 0.08) {
+                    const stepDir = new THREE.Vector3().subVectors(bridge.camPos, camera.position).normalize();
+                    camera.position.addScaledVector(stepDir, Math.min(moveStep, dist));
+                    controls.target.lerp(bridge.lookAt, Math.min(1, dt * 4.0 * tourSpeedMultiplier));
+                    camera.lookAt(controls.target);
+                } else {
+                    tourEntryWaypoint.shift();
+                }
+                needsRender = true;
+                renderer.render(scene, camera);
+                return;
+            }
+            const wp = tourWaypoints[tourIndex];
+            const moveStep = 2.6 * tourSpeedMultiplier * dt;
+            const dist = camera.position.distanceTo(wp.camPos);
+                if (dist > 0.05) {
+                // Move in a dead-straight line along the corridor centerline
+                const stepDir = new THREE.Vector3().subVectors(wp.camPos, camera.position).normalize();
+                camera.position.addScaledVector(stepDir, Math.min(moveStep, dist));
+                controls.target.lerp(wp.lookAt, Math.min(1, dt * 4.0 * tourSpeedMultiplier));
+                camera.lookAt(controls.target);
+                }
+                else {
+                // Arrived at waypoint: smoothly turn toward the angled rack view and display unit table
+                controls.target.lerp(wp.lookAt, Math.min(1, dt * 4.5 * tourSpeedMultiplier));
+                camera.lookAt(controls.target);
+
+                if (wp.type === 'inspect' && wp.rackId && currentFocusedRackId !== wp.rackId) {
+                    currentFocusedRackId = wp.rackId;
+                    updateProximityLOD();
+                    renderRackUnitTable(rackGroups[wp.rackId].data);
+                }
+
+                // Pause briefly (~1.8s at 1.0x speed) so the operator can read the rack & table
+                tourPauseTimer += dt * tourSpeedMultiplier;
+                const holdDuration = wp.type === 'inspect' ? 1.8 : 0.15;
+                if (tourPauseTimer >= holdDuration) {
+                    tourPauseTimer = 0;
+                    tourIndex = (tourIndex + 1) % tourWaypoints.length;
+                }
+            }
+            needsRender = true;
+        } else if (isFocusedOnRack && flyCamPos && flyLookAt) {
             camera.position.lerp(flyCamPos, 0.14);
             controls.target.lerp(flyLookAt, 0.14);
             camera.lookAt(controls.target);
@@ -1039,6 +1432,7 @@ document.getElementById('dpad-turn-right').addEventListener('click', () => quick
         }
     }
     animate();
+
 
     window.addEventListener('resize', () => {
         camera.aspect = window.innerWidth / window.innerHeight;

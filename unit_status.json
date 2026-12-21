@@ -1,5 +1,9 @@
 {
-  "updated_at": "2026-12-20 11:04:47",
+  "updated_at": "2026-12-20 11:04:57",
+  "rack_comments": {
+    "RACK-L01-R01": "⚠️ POWER DOWN RACK after Burn-In finishes.\nCheck Node 12 PSU cable before restart.",
+    "RACK-L02-R02": "Hold for QA Engineer sign-off.\nDo not pull U18 until thermal log is exported."
+  },
   "units": [
     {
       "rack_id": "RACK-L01-R01",
